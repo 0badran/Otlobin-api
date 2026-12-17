@@ -1,0 +1,146 @@
+import { z } from "zod";
+import { ORDER_ISSUE_STATUSES, UNIT_TYPES, VEHICLE_TYPES } from "../../config/constants.ts";
+import {
+  egyptPhoneSchema,
+  idParamSchema,
+  latSchema,
+  lngSchema,
+  passwordSchema,
+  unitTypeSchema,
+} from "../../utils/validation.ts";
+
+export const adminIdParam = idParamSchema();
+
+export const settingsPatchBody = z.object({
+  minOrderEnabled: z.boolean().optional(),
+  minOrderAmountPiasters: z.number().int().positive().nullable().optional(),
+  maxOrderEnabled: z.boolean().optional(),
+  maxOrderAmountPiasters: z.number().int().positive().nullable().optional(),
+  extraStoreFeePiasters: z.number().int().min(0).optional(),
+  maxStoresPerOrder: z.number().int().min(1).max(10).optional(),
+  fallbackCommissionBps: z.number().int().min(0).max(5000).optional(),
+  storeSlaMinutes: z.number().int().min(1).max(30).optional(),
+  customerDecisionMinutes: z.number().int().min(1).max(30).optional(),
+  autoProceedMinRatioPercent: z.number().int().min(1).max(100).optional(),
+  requireManualConfirmOnStoreDrop: z.boolean().optional(),
+  geofenceSoftMeters: z.number().int().min(20).max(2000).optional(),
+  geofenceHardMeters: z.number().int().min(200).max(20000).optional(),
+  autoBanFailedCodThreshold: z.number().int().min(1).max(10).optional(),
+  showDeliveryFeeBeforeCart: z.boolean().optional(),
+});
+
+export const categoryBody = z.object({
+  slug: z.string().trim().min(2).max(60),
+  nameAr: z.string().trim().min(2).max(120),
+  nameEn: z.string().trim().min(2).max(120),
+  iconUrl: z.string().trim().nullable().optional(),
+  defaultCommissionBps: z.number().int().min(0).max(5000).default(1000),
+  allowMultiStop: z.boolean().default(true),
+  sortOrder: z.number().int().default(0),
+  isActive: z.boolean().default(true),
+});
+
+export const zoneBody = z.object({
+  nameAr: z.string().trim().min(2).max(120),
+  nameEn: z.string().trim().min(2).max(120),
+  baseDeliveryFeePiasters: z.number().int().min(0),
+  extraStoreFeePiastersOverride: z.number().int().min(0).nullable().optional(),
+  isActive: z.boolean().default(true),
+});
+
+export const areaBody = z.object({
+  deliveryZoneId: z.number().int().positive(),
+  nameAr: z.string().trim().min(2).max(120),
+  nameEn: z.string().trim().min(2).max(120),
+  isActive: z.boolean().default(true),
+});
+
+export const masterProductBody = z.object({
+  categoryId: z.number().int().positive(),
+  barcode: z.string().trim().max(64).nullable().optional(),
+  nameAr: z.string().trim().min(2).max(200),
+  nameEn: z.string().trim().max(200).nullable().optional(),
+  brand: z.string().trim().max(120).nullable().optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+  unitType: unitTypeSchema.default(UNIT_TYPES.PIECE),
+  imageUrl: z.string().trim().nullable().optional(),
+  variants: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(80),
+        unitType: unitTypeSchema.default(UNIT_TYPES.PIECE),
+      }),
+    )
+    .optional()
+    .default([]),
+});
+
+export const approveMasterBody = z.object({ nameAr: z.string().trim().min(2).optional() });
+export const importMasterBody = z.object({ items: z.array(masterProductBody).min(1).max(500) });
+export const promoteMasterBody = z
+  .object({
+    nameAr: z.string().trim().min(2).max(200).optional(),
+    barcode: z.string().trim().max(64).nullable().optional(),
+  })
+  .optional();
+
+export const createStoreBody = z.object({
+  categoryId: z.number().int().positive(),
+  name: z.string().trim().min(2).max(160),
+  phone: egyptPhoneSchema,
+  addressText: z.string().trim().min(2).max(255),
+  lat: latSchema,
+  lng: lngSchema,
+  isApproved: z.boolean().default(true),
+  commissionBpsOverride: z.number().int().min(0).max(5000).nullable().optional(),
+  ownerName: z.string().trim().min(2).max(120),
+  ownerPhone: egyptPhoneSchema,
+  ownerPassword: passwordSchema,
+});
+
+export const updateStoreAdminBody = z.object({
+  isApproved: z.boolean().optional(),
+  commissionBpsOverride: z.number().int().min(0).max(5000).nullable().optional(),
+});
+
+export const productCommissionBody = z.object({
+  commissionBpsOverride: z.number().int().min(0).max(5000).nullable(),
+});
+
+export const createDriverBody = z.object({
+  name: z.string().trim().min(2).max(120),
+  phone: egyptPhoneSchema,
+  password: passwordSchema,
+  vehicleType: z
+    .enum([VEHICLE_TYPES.BICYCLE, VEHICLE_TYPES.MOTORCYCLE, VEHICLE_TYPES.CAR])
+    .default(VEHICLE_TYPES.MOTORCYCLE),
+});
+
+export const reassignDriverBody = z.object({ newDriverId: z.number().int().positive() });
+
+export const settlementRangeQuery = z.object({
+  from: z.coerce.date(),
+  to: z.coerce.date(),
+});
+
+export const closeSettlementBody = settlementRangeQuery.extend({
+  notes: z.string().max(500).optional(),
+});
+
+export const updateIssueBody = z.object({
+  status: z.enum([
+    ORDER_ISSUE_STATUSES.OPEN,
+    ORDER_ISSUE_STATUSES.UNDER_REVIEW,
+    ORDER_ISSUE_STATUSES.RESOLVED,
+    ORDER_ISSUE_STATUSES.REJECTED,
+  ]),
+  adminNote: z.string().trim().max(1000).optional(),
+});
+
+export const banCustomerBody = z.object({
+  isBanned: z.boolean(),
+  reason: z.string().trim().max(500).optional(),
+  resetFailedCodCount: z.boolean().optional().default(false),
+});
+
+export const codBlockBody = z.object({ isCodBlocked: z.boolean() });

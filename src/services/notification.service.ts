@@ -1,0 +1,258 @@
+import { cert, getApps, initializeApp } from "firebase-admin/app";
+import { getMessaging, type Messaging } from "firebase-admin/messaging";
+import { and, eq, inArray } from "drizzle-orm";
+import pino from "pino";
+import { env } from "../config/env.ts";
+import { BRAND_NAME, PARENT_ORDER_STATUSES } from "../config/constants.ts";
+import { db } from "../db/index.ts";
+import { deviceTokens, storeUsers, users } from "../db/schema/index.ts";
+import { getSocketIO } from "../realtime/socket.ts";
+
+export const logger = pino({
+  level: env.NODE_ENV === "test" ? "silent" : "info",
+});
+
+let firebaseInitialized = false;
+
+function getFirebaseMessaging(): Messaging | null {
+  if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) {
+    return null;
+  }
+  if (!firebaseInitialized && getApps().length === 0) {
+    initializeApp({
+      credential: cert({
+        projectId: env.FIREBASE_PROJECT_ID,
+        clientEmail: env.FIREBASE_CLIENT_EMAIL,
+        privateKey: env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+      }),
+    });
+    firebaseInitialized = true;
+  }
+  return getMessaging();
+}
+
+export interface PushNotificationInput {
+  userIds: number[];
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+  highPrioritySound?: boolean;
+}
+
+const testOtpStore = new Map<string, string>();
+
+/**
+ * Sends SMS/WhatsApp OTP via local console adapter in development (swap with provider in production).
+ */
+export async function sendLoginOtp(phone: string, code: string): Promise<void> {
+  if (env.NODE_ENV === "test") {
+    testOtpStore.set(phone, code);
+  }
+  logger.info({ phone, code, brand: BRAND_NAME }, "[OTP Adapter] Customer login OTP issued");
+}
+
+export function getTestOtpForPhone(phone: string): string | undefined {
+  return env.NODE_ENV === "test" ? testOtpStore.get(phone) : undefined;
+}
+
+/**
+ * Sends FCM push notifications to all active devices of the given user IDs,
+ * falling back cleanly to structured console logging when Firebase env keys are absent.
+ */
+export async function sendPushToUsers(input: PushNotificationInput): Promise<void> {
+  if (input.userIds.length === 0) {
+    return;
+  }
+
+  const tokens = await db
+    .select({ id: deviceTokens.id, token: deviceTokens.token, userId: deviceTokens.userId })
+    .from(deviceTokens)
+    .where(and(inArray(deviceTokens.userId, input.userIds), eq(deviceTokens.isActive, true)));
+
+  if (tokens.length === 0) {
+    logger.info({ userIds: input.userIds, title: input.title }, "[FCM Adapter] No registered devices; logged alert");
+    return;
+  }
+
+  const messaging = getFirebaseMessaging();
+  if (!messaging) {
+    logger.info(
+      {
+        userIds: input.userIds,
+        tokenCount: tokens.length,
+        title: input.title,
+        body: input.body,
+        data: input.data,
+      },
+      "[FCM Console Adapter] Push notification dispatched",
+    );
+    return;
+  }
+
+  const fcmTokens = tokens.map((t) => t.token);
+  const response = await messaging.sendEachForMulticast({
+    tokens: fcmTokens,
+    notification: {
+      title: input.title,
+      body: input.body,
+    },
+    data: input.data,
+    android: {
+      priority: "high",
+      notification: input.highPrioritySound
+        ? { sound: "default", channelId: "otlob_in_urgent_alerts" }
+        : undefined,
+    },
+  });
+
+  // Deactivate invalid/expired FCM tokens returned by Firebase.
+  const invalidIds: number[] = [];
+  response.responses.forEach((res, idx) => {
+    if (!res.success && res.error?.code === "messaging/registration-token-not-registered") {
+      invalidIds.push(tokens[idx].id);
+    }
+  });
+  if (invalidIds.length > 0) {
+    await db
+      .update(deviceTokens)
+      .set({ isActive: false })
+      .where(inArray(deviceTokens.id, invalidIds));
+  }
+}
+
+export async function emitAndPushToUser(
+  userId: number,
+  event: string,
+  payload: Record<string, unknown>,
+  push?: { title: string; body: string; highPrioritySound?: boolean },
+): Promise<void> {
+  const io = getSocketIO();
+  if (io) {
+    io.to(`user:${userId}`).emit(event, payload);
+  }
+  if (push) {
+    await sendPushToUsers({
+      userIds: [userId],
+      title: push.title,
+      body: push.body,
+      highPrioritySound: push.highPrioritySound,
+      data: { event, payload: JSON.stringify(payload) },
+    });
+  }
+}
+
+export async function emitAndPushToStore(
+  storeId: number,
+  event: string,
+  payload: Record<string, unknown>,
+  push?: { title: string; body: string; highPrioritySound?: boolean },
+): Promise<void> {
+  const io = getSocketIO();
+  if (io) {
+    io.to(`store:${storeId}`).emit(event, payload);
+  }
+  if (push) {
+    const staff = await db
+      .select({ userId: storeUsers.userId })
+      .from(storeUsers)
+      .where(eq(storeUsers.storeId, storeId));
+    const userIds = staff.map((s) => s.userId);
+    await sendPushToUsers({
+      userIds,
+      title: push.title,
+      body: push.body,
+      highPrioritySound: push.highPrioritySound,
+      data: { event, storeId: String(storeId), payload: JSON.stringify(payload) },
+    });
+  }
+}
+
+export async function emitAndPushToAdmins(
+  event: string,
+  payload: Record<string, unknown>,
+  push?: { title: string; body: string },
+): Promise<void> {
+  const io = getSocketIO();
+  if (io) {
+    io.to("admin:alerts").emit(event, payload);
+  }
+  if (push) {
+    const admins = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(inArray(users.role, ["admin", "shipping_manager"]));
+    await sendPushToUsers({
+      userIds: admins.map((a) => a.id),
+      title: push.title,
+      body: push.body,
+      highPrioritySound: true,
+      data: { event, payload: JSON.stringify(payload) },
+    });
+  }
+}
+
+export function emitToDrivers(event: string, payload: Record<string, unknown>): void {
+  const io = getSocketIO();
+  if (io) {
+    io.to("drivers:available").emit(event, payload);
+  }
+}
+
+export async function notifyStoreNewStop(
+  storeId: number,
+  data: {
+    parentOrderId: number;
+    orderNumber: string;
+    stopId: number;
+    stopCode: string;
+    slaDeadlineAt: Date;
+  },
+  title = "Otlob In - طلب جديد",
+): Promise<void> {
+  await emitAndPushToStore(storeId, "store:new_stop", data, {
+    title,
+    body: `طلب جديد ${data.stopCode} بانتظار موافقتك خلال 5 دقائق`,
+    highPrioritySound: true,
+  });
+}
+
+export function notifyDriversOrderReady(order: { id: number; orderNumber: string }): void {
+  emitToDrivers("order:ready", {
+    parentOrderId: order.id,
+    orderNumber: order.orderNumber,
+  });
+}
+
+export async function notifyCustomerActionRequired(input: {
+  customerId: number;
+  previousStatus: string;
+  parentOrderId: number;
+  stopId: number;
+  reason: "shortage" | "rejected" | "timed_out";
+  autoResolutionMode: string | null;
+  expiresAt: Date | null;
+  title: string;
+  body: string;
+}): Promise<void> {
+  const eventName =
+    input.previousStatus === PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION
+      ? "order:customer_action_updated"
+      : "order:customer_action_required";
+
+  await emitAndPushToUser(
+    input.customerId,
+    eventName,
+    {
+      parentOrderId: input.parentOrderId,
+      stopId: input.stopId,
+      reason: input.reason,
+      autoResolutionMode: input.autoResolutionMode,
+      expiresAt: input.expiresAt,
+    },
+    {
+      title: input.title,
+      body: input.body,
+      highPrioritySound: true,
+    },
+  );
+}

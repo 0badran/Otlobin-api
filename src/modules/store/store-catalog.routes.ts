@@ -1,0 +1,336 @@
+import { and, asc, desc, eq, ilike, inArray } from "drizzle-orm";
+import { Router } from "express";
+import { z } from "zod";
+import {
+  MASTER_PRODUCT_SOURCES,
+  MASTER_PRODUCT_STATUSES,
+  UNIT_TYPES,
+} from "../../config/constants.ts";
+import { db } from "../../db/index.ts";
+import {
+  masterProducts,
+  masterProductVariants,
+  productImages,
+  products,
+  productVariants,
+  stores,
+} from "../../db/schema/index.ts";
+import { imageUpload } from "../../middlewares/upload.middleware.ts";
+import { validate } from "../../middlewares/validate.middleware.ts";
+import { saveCompressedImage } from "../../services/image.service.ts";
+import { lookupBarcodeOnOpenFoodFacts } from "../../services/openfoodfacts.service.ts";
+import { badRequest, notFound } from "../../utils/errors.ts";
+import {
+  createProductBody,
+  getStoreId,
+  masterSearchQuery,
+  storeIdParam,
+  updateProductBody,
+  updateVariantBody,
+} from "./store.schema.ts";
+
+export const storeCatalogRouter = Router();
+
+// Route 1: Scan Barcode -> Store product -> Master catalog -> Open Food Facts
+storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
+  const storeId = getStoreId(req);
+  const barcode = req.params.barcode.trim();
+
+  const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
+  if (!store) throw notFound("Store not found");
+
+  const [existingStoreProduct] = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.storeId, storeId), eq(products.barcode, barcode), eq(products.isArchived, false)));
+
+  if (existingStoreProduct) {
+    const variants = await db
+      .select()
+      .from(productVariants)
+      .where(and(eq(productVariants.productId, existingStoreProduct.id), eq(productVariants.isArchived, false)));
+    res.json({ source: "store_existing", product: existingStoreProduct, variants });
+    return;
+  }
+
+  const [master] = await db.select().from(masterProducts).where(eq(masterProducts.barcode, barcode));
+  if (master) {
+    const variants = await db
+      .select()
+      .from(masterProductVariants)
+      .where(eq(masterProductVariants.masterProductId, master.id))
+      .orderBy(asc(masterProductVariants.sortOrder));
+    res.json({ source: "master_catalog", masterProduct: master, variants });
+    return;
+  }
+
+  const offMatch = await lookupBarcodeOnOpenFoodFacts(barcode);
+  if (!offMatch) {
+    res.json({
+      source: "not_found",
+      barcode,
+      message: "Barcode not found; proceed with custom product creation",
+    });
+    return;
+  }
+
+  await db
+    .insert(masterProducts)
+    .values({
+      categoryId: store.categoryId,
+      barcode,
+      nameAr: offMatch.nameAr ?? offMatch.nameEn ?? barcode,
+      nameEn: offMatch.nameEn,
+      brand: offMatch.brand,
+      unitType: UNIT_TYPES.PACK,
+      imageUrl: offMatch.localImageUrl,
+      source: MASTER_PRODUCT_SOURCES.OPEN_FOOD_FACTS,
+      status: MASTER_PRODUCT_STATUSES.PENDING_REVIEW,
+      submittedByStoreId: storeId,
+    })
+    .onConflictDoNothing({ target: masterProducts.barcode });
+
+  const [draft] = await db.select().from(masterProducts).where(eq(masterProducts.barcode, barcode));
+  res.json({
+    source: "open_food_facts",
+    masterProduct: draft,
+    suggestedVariantLabel: offMatch.quantityLabel ?? "قطعة",
+  });
+});
+
+// Route 2: Search Master Catalog
+storeCatalogRouter.get(
+  "/catalog/master",
+  validate({ query: masterSearchQuery }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof masterSearchQuery>;
+    const conds = [eq(masterProducts.status, MASTER_PRODUCT_STATUSES.APPROVED)];
+    if (query.categoryId) conds.push(eq(masterProducts.categoryId, query.categoryId));
+    if (query.q) conds.push(ilike(masterProducts.nameAr, `%${query.q}%`));
+
+    const rows = await db.select().from(masterProducts).where(and(...conds)).limit(30);
+    const ids = rows.map((r) => r.id);
+    const variants =
+      ids.length > 0
+        ? await db
+            .select()
+            .from(masterProductVariants)
+            .where(inArray(masterProductVariants.masterProductId, ids))
+            .orderBy(asc(masterProductVariants.sortOrder))
+        : [];
+
+    res.json({
+      items: rows.map((r) => ({
+        ...r,
+        variants: variants.filter((v) => v.masterProductId === r.id),
+      })),
+    });
+  },
+);
+
+storeCatalogRouter.get("/products", async (req, res) => {
+  const storeId = getStoreId(req);
+  const rows = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.storeId, storeId), eq(products.isArchived, false)))
+    .orderBy(desc(products.id));
+
+  const prodIds = rows.map((r) => r.id);
+  const variants =
+    prodIds.length > 0
+      ? await db
+          .select()
+          .from(productVariants)
+          .where(and(inArray(productVariants.productId, prodIds), eq(productVariants.isArchived, false)))
+      : [];
+  const images =
+    prodIds.length > 0
+      ? await db.select().from(productImages).where(inArray(productImages.productId, prodIds))
+      : [];
+
+  res.json({
+    products: rows.map((p) => ({
+      ...p,
+      variants: variants.filter((v) => v.productId === p.id),
+      images: images.filter((i) => i.productId === p.id),
+    })),
+  });
+});
+
+storeCatalogRouter.post("/products", validate({ body: createProductBody }), async (req, res) => {
+  const storeId = getStoreId(req);
+  const body = req.body as z.infer<typeof createProductBody>;
+
+  const result = await db.transaction(async (tx) => {
+    let resolvedName = body.name;
+    let resolvedBarcode = body.barcode ?? null;
+    let masterImageUrl: string | null = null;
+
+    if (body.masterProductId) {
+      const [master] = await tx
+        .select()
+        .from(masterProducts)
+        .where(eq(masterProducts.id, body.masterProductId));
+      if (!master) throw badRequest("Master product not found", "MASTER_PRODUCT_NOT_FOUND");
+      resolvedName = master.nameAr;
+      resolvedBarcode = master.barcode ?? resolvedBarcode;
+      masterImageUrl = master.imageUrl;
+    }
+
+    const [created] = await tx
+      .insert(products)
+      .values({
+        storeId,
+        subCategoryId: body.subCategoryId ?? null,
+        masterProductId: body.masterProductId ?? null,
+        name: resolvedName,
+        description: body.description ?? null,
+        unitType: body.unitType,
+        barcode: resolvedBarcode,
+        isAvailable: body.isAvailable,
+        maxQtyPerOrder: body.maxQtyPerOrder ?? null,
+      })
+      .returning();
+
+    const insertedVariants = await tx
+      .insert(productVariants)
+      .values(
+        body.variants.map((v, idx) => ({
+          productId: created.id,
+          masterVariantId: v.masterVariantId ?? null,
+          label: v.label,
+          unitType: v.unitType,
+          pricePiasters: v.pricePiasters,
+          discountType: v.discountType,
+          discountValue: v.discountValue,
+          discountEndsAt: v.discountEndsAt ?? null,
+          isAvailable: v.isAvailable,
+          sortOrder: idx,
+        })),
+      )
+      .returning();
+
+    if (masterImageUrl) {
+      await tx.insert(productImages).values({
+        productId: created.id,
+        imageUrl: masterImageUrl,
+        sortOrder: 0,
+      });
+    }
+
+    return { product: created, variants: insertedVariants };
+  });
+
+  res.status(201).json(result);
+});
+
+storeCatalogRouter.post(
+  "/products/:id/images",
+  validate({ params: storeIdParam }),
+  imageUpload.array("images", 5),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const productId = Number(req.params.id);
+
+    const [product] = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.storeId, storeId), eq(products.isArchived, false)));
+    if (!product) throw notFound("Product not found");
+
+    const files = (req.files as Express.Multer.File[]) ?? [];
+    if (files.length === 0) throw badRequest("At least one image file is required", "NO_IMAGES");
+
+    const urls: string[] = [];
+    for (const f of files) {
+      urls.push(await saveCompressedImage(f.buffer, "products"));
+    }
+
+    const saved = await db
+      .insert(productImages)
+      .values(urls.map((url, idx) => ({ productId, imageUrl: url, sortOrder: idx })))
+      .returning();
+
+    res.status(201).json({ images: saved });
+  },
+);
+
+storeCatalogRouter.patch(
+  "/products/:id",
+  validate({ params: storeIdParam, body: updateProductBody }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const productId = Number(req.params.id);
+    const body = req.body as z.infer<typeof updateProductBody>;
+
+    const [existing] = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.storeId, storeId), eq(products.isArchived, false)));
+    if (!existing) throw notFound("Product not found");
+
+    const safeBody = existing.masterProductId !== null ? { ...body, name: undefined } : body;
+    const [updated] = await db
+      .update(products)
+      .set({ ...safeBody, updatedAt: new Date() })
+      .where(eq(products.id, productId))
+      .returning();
+
+    res.json({ product: updated });
+  },
+);
+
+storeCatalogRouter.patch(
+  "/products/:id/availability",
+  validate({ params: storeIdParam, body: z.object({ isAvailable: z.boolean() }) }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const productId = Number(req.params.id);
+    const { isAvailable } = req.body as { isAvailable: boolean };
+
+    const [updated] = await db
+      .update(products)
+      .set({ isAvailable, updatedAt: new Date() })
+      .where(and(eq(products.id, productId), eq(products.storeId, storeId), eq(products.isArchived, false)))
+      .returning();
+    if (!updated) throw notFound("Product not found");
+    res.json({ product: updated });
+  },
+);
+
+storeCatalogRouter.patch(
+  "/variants/:id",
+  validate({ params: storeIdParam, body: updateVariantBody }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const variantId = Number(req.params.id);
+    const body = req.body as z.infer<typeof updateVariantBody>;
+
+    const [row] = await db
+      .select({ variant: productVariants, product: products })
+      .from(productVariants)
+      .innerJoin(products, eq(productVariants.productId, products.id))
+      .where(and(eq(productVariants.id, variantId), eq(products.storeId, storeId)));
+    if (!row) throw notFound("Variant not found");
+
+    const [updated] = await db
+      .update(productVariants)
+      .set(body)
+      .where(eq(productVariants.id, variantId))
+      .returning();
+    res.json({ variant: updated });
+  },
+);
+
+storeCatalogRouter.delete("/products/:id", validate({ params: storeIdParam }), async (req, res) => {
+  const storeId = getStoreId(req);
+  const productId = Number(req.params.id);
+  const [archived] = await db
+    .update(products)
+    .set({ isArchived: true, isAvailable: false, updatedAt: new Date() })
+    .where(and(eq(products.id, productId), eq(products.storeId, storeId)))
+    .returning();
+  if (!archived) throw notFound("Product not found");
+  res.json({ message: "Product archived" });
+});

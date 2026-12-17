@@ -1,0 +1,80 @@
+import {
+  boolean,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { orderStops, parentOrders } from "./orders.ts";
+import { stores } from "./stores.ts";
+import { users } from "./users.ts";
+
+export const platformSettings = pgTable("platform_settings", {
+  id: integer("id").primaryKey().default(1),
+  minOrderEnabled: boolean("min_order_enabled").notNull().default(false),
+  minOrderAmountPiasters: integer("min_order_amount_piasters").default(5000),
+  maxOrderEnabled: boolean("max_order_enabled").notNull().default(false),
+  maxOrderAmountPiasters: integer("max_order_amount_piasters"),
+  extraStoreFeePiasters: integer("extra_store_fee_piasters").notNull().default(1000),
+  maxStoresPerOrder: integer("max_stores_per_order").notNull().default(4),
+  fallbackCommissionBps: integer("fallback_commission_bps").notNull().default(1000),
+  storeSlaMinutes: integer("store_sla_minutes").notNull().default(5),
+  customerDecisionMinutes: integer("customer_decision_minutes").notNull().default(5),
+  autoProceedMinRatioPercent: integer("auto_proceed_min_ratio_percent").notNull().default(70),
+  requireManualConfirmOnStoreDrop: boolean("require_manual_confirm_on_store_drop")
+    .notNull()
+    .default(true),
+  geofenceSoftMeters: integer("geofence_soft_meters").notNull().default(200),
+  geofenceHardMeters: integer("geofence_hard_meters").notNull().default(3000),
+  autoBanFailedCodThreshold: integer("auto_ban_failed_cod_threshold").notNull().default(2),
+  showDeliveryFeeBeforeCart: boolean("show_delivery_fee_before_cart").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const weeklySettlements = pgTable("weekly_settlements", {
+  id: serial("id").primaryKey(),
+  periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+  periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+  totalOrdersCount: integer("total_orders_count").notNull().default(0),
+  totalGrossSalesPiasters: integer("total_gross_sales_piasters").notNull().default(0),
+  totalPlatformCommissionPiasters: integer("total_platform_commission_piasters")
+    .notNull()
+    .default(0),
+  totalShippingDeliveryFeePiasters: integer("total_shipping_delivery_fee_piasters")
+    .notNull()
+    .default(0),
+  totalCustomerDebtCollectedPiasters: integer("total_customer_debt_collected_piasters")
+    .notNull()
+    .default(0),
+  netDueToPlatformPiasters: integer("net_due_to_platform_piasters").notNull().default(0),
+  status: varchar("status", { length: 20 }).notNull().default("open"),
+  settledByAdminId: integer("settled_by_admin_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  settledAt: timestamp("settled_at", { withTimezone: true }),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const financialLedger = pgTable("financial_ledger", {
+  id: serial("id").primaryKey(),
+  parentOrderId: integer("parent_order_id").references(() => parentOrders.id, {
+    onDelete: "set null",
+  }),
+  orderStopId: integer("order_stop_id").references(() => orderStops.id, {
+    onDelete: "set null",
+  }),
+  storeId: integer("store_id").references(() => stores.id, { onDelete: "set null" }),
+  driverId: integer("driver_id").references(() => users.id, { onDelete: "set null" }),
+  customerId: integer("customer_id").references(() => users.id, { onDelete: "set null" }),
+  settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
+    onDelete: "set null",
+  }),
+  accountScope: varchar("account_scope", { length: 30 }).notNull(),
+  entryType: varchar("entry_type", { length: 40 }).notNull(),
+  amountPiasters: integer("amount_piasters").notNull(),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

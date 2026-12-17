@@ -1,0 +1,219 @@
+import {
+  OpenApiGeneratorV3,
+  OpenAPIRegistry,
+  extendZodWithOpenApi,
+} from "@asteasolutions/zod-to-openapi";
+import { z } from "zod";
+import { BRAND_NAME } from "../config/constants.ts";
+import {
+  areaBody,
+  banCustomerBody,
+  categoryBody,
+  codBlockBody,
+  createDriverBody,
+  createStoreBody,
+  importMasterBody,
+  masterProductBody,
+  productCommissionBody,
+  promoteMasterBody,
+  reassignDriverBody,
+  settingsPatchBody,
+  updateIssueBody,
+  updateStoreAdminBody,
+  zoneBody,
+} from "../modules/admin/admin.schema.ts";
+import {
+  deviceTokenBody,
+  refreshBody,
+  sendOtpBody,
+  staffLoginBody,
+  verifyOtpBody,
+} from "../modules/auth/auth.schema.ts";
+import { addCartItemBody, updateCartItemBody } from "../modules/cart/cart.schema.ts";
+import { addressBody, addressPatchBody } from "../modules/customer/customer.schema.ts";
+import {
+  driverAvailabilityBody,
+  driverLocationBody,
+  failDeliveryBody,
+} from "../modules/driver/driver.schema.ts";
+import {
+  checkoutBody,
+  rateOrderBody,
+  replaceStopBody,
+} from "../modules/orders/orders.schema.ts";
+import {
+  createProductBody,
+  createStaffBody,
+  otpBody,
+  reasonBody,
+  shortageBody,
+  statusBody,
+  subCategoryBody,
+  updateProductBody,
+  updateVariantBody,
+  workingHoursBody,
+} from "../modules/store/store.schema.ts";
+
+extendZodWithOpenApi(z);
+
+type HttpMethod = "get" | "post" | "put" | "patch" | "delete";
+
+export function buildOpenApiSpec() {
+  const registry = new OpenAPIRegistry();
+
+  registry.registerComponent("securitySchemes", "BearerAuth", {
+    type: "http",
+    scheme: "bearer",
+    bearerFormat: "JWT",
+  });
+
+  const okResponse = {
+    200: {
+      description: "Success",
+      content: { "application/json": { schema: z.record(z.string(), z.any()) } },
+    },
+  };
+
+  function addEndpoint(
+    method: HttpMethod,
+    path: string,
+    tag: string,
+    summary: string,
+    secured = true,
+    bodySchema?: z.ZodTypeAny,
+  ) {
+    registry.registerPath({
+      method,
+      path,
+      tags: [tag],
+      summary,
+      ...(secured ? { security: [{ BearerAuth: [] }] } : {}),
+      ...(bodySchema
+        ? {
+            request: {
+              body: {
+                content: { "application/json": { schema: bodySchema } },
+              },
+            },
+          }
+        : {}),
+      responses: okResponse,
+    });
+  }
+
+  // System
+  addEndpoint("get", "/health", "System", "Health check", false);
+
+  // Auth
+  addEndpoint("post", "/api/v1/auth/customer/send-otp", "Auth", "Send customer 6-digit OTP", false, sendOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/verify-otp", "Auth", "Verify customer OTP and receive JWT tokens", false, verifyOtpBody);
+  addEndpoint("post", "/api/v1/auth/staff/login", "Auth", "Staff login (store, driver, shipping manager, admin)", false, staffLoginBody);
+  addEndpoint("post", "/api/v1/auth/refresh", "Auth", "Refresh access token", false, refreshBody);
+  addEndpoint("post", "/api/v1/auth/logout", "Auth", "Revoke all sessions", true);
+  addEndpoint("post", "/api/v1/auth/device-tokens", "Auth", "Register FCM device token", true, deviceTokenBody);
+  addEndpoint("delete", "/api/v1/auth/device-tokens", "Auth", "Deactivate FCM device token", true);
+
+  // Customer
+  addEndpoint("get", "/api/v1/customer/delivery-areas", "Customer", "List Nabroh & village areas", false);
+  addEndpoint("get", "/api/v1/customer/addresses", "Customer", "List customer addresses", true);
+  addEndpoint("post", "/api/v1/customer/addresses", "Customer", "Create customer address", true, addressBody);
+  addEndpoint("patch", "/api/v1/customer/addresses/{id}", "Customer", "Update customer address", true, addressPatchBody);
+  addEndpoint("delete", "/api/v1/customer/addresses/{id}", "Customer", "Delete customer address", true);
+  addEndpoint("get", "/api/v1/customer/categories", "Customer", "List active dynamic categories", false);
+  addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores", false);
+  addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
+  addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products across stores", false);
+
+  // Cart
+  addEndpoint("get", "/api/v1/cart", "Cart", "Preview multi-stop cart (up to 4 stores) with delivery fees & debt", true);
+  addEndpoint("post", "/api/v1/cart/items", "Cart", "Add item to cart", true, addCartItemBody);
+  addEndpoint("patch", "/api/v1/cart/items/{itemId}", "Cart", "Update cart item quantity", true, updateCartItemBody);
+  addEndpoint("delete", "/api/v1/cart/items/{itemId}", "Cart", "Remove cart item", true);
+  addEndpoint("delete", "/api/v1/cart", "Cart", "Clear cart", true);
+
+  // Orders
+  addEndpoint("post", "/api/v1/orders/checkout", "Orders", "Place COD multi-stop order and notify stores", true, checkoutBody);
+  addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders", true);
+  addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get order details & focused 3-option prompt", true);
+  addEndpoint("get", "/api/v1/orders/{id}/stops/{stopId}/alternatives", "Orders", "List open highest-rated alternative stores in same category", true);
+  addEndpoint("get", "/api/v1/orders/{id}/stops/{stopId}/match-preview", "Orders", "Auto-match items in alternative store", true);
+  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/continue", "Orders", "Continue with remaining available items/stores", true);
+  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/replace", "Orders", "Replace stalled store stop with alternative store", true, replaceStopBody);
+  addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
+  addEndpoint("post", "/api/v1/orders/{id}/rate", "Orders", "Rate store(s) and driver after delivery", true, rateOrderBody);
+  addEndpoint("post", "/api/v1/orders/{id}/issues", "Orders", "Report missing/damaged/expired item with photo", true);
+
+  // Store
+  addEndpoint("get", "/api/v1/store/me", "Store", "Get store profile & live open status", true);
+  addEndpoint("patch", "/api/v1/store/status", "Store", "Toggle manual open/closed override", true, statusBody);
+  addEndpoint("put", "/api/v1/store/working-hours", "Store", "Configure weekly working hours (Africa/Cairo)", true, workingHoursBody);
+  addEndpoint("get", "/api/v1/store/staff", "Store", "List store staff members", true);
+  addEndpoint("post", "/api/v1/store/staff", "Store", "Create store staff member (owner only)", true, createStaffBody);
+  addEndpoint("get", "/api/v1/store/sub-categories", "Store", "List store sub-categories", true);
+  addEndpoint("post", "/api/v1/store/sub-categories", "Store", "Create store sub-category", true, subCategoryBody);
+  addEndpoint("get", "/api/v1/store/catalog/barcode/{barcode}", "Store", "Lookup barcode across store -> master catalog -> Open Food Facts", true);
+  addEndpoint("get", "/api/v1/store/catalog/master", "Store", "Search approved master catalog", true);
+  addEndpoint("get", "/api/v1/store/products", "Store", "List store products", true);
+  addEndpoint("post", "/api/v1/store/products", "Store", "Create store product (master-linked or custom)", true, createProductBody);
+  addEndpoint("post", "/api/v1/store/products/{id}/images", "Store", "Upload compressed WebP product images (max 5MB)", true);
+  addEndpoint("patch", "/api/v1/store/products/{id}", "Store", "Update store product", true, updateProductBody);
+  addEndpoint("patch", "/api/v1/store/products/{id}/availability", "Store", "Toggle product isAvailable flag", true);
+  addEndpoint("patch", "/api/v1/store/variants/{id}", "Store", "Update product variant price/discount/availability", true, updateVariantBody);
+  addEndpoint("delete", "/api/v1/store/products/{id}", "Store", "Soft archive product", true);
+  addEndpoint("get", "/api/v1/store/stops", "Store", "Store order board + driver status", true);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/accept", "Store", "Accept stop", true);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/report-shortage", "Store", "Report item shortage", true, shortageBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/reject", "Store", "Reject stop", true, reasonBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/emergency-cancel", "Store", "Emergency cancel accepted stop", true, reasonBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-pickup", "Store", "Verify 4-digit pickup OTP & lock customer cancel", true, otpBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-return", "Store", "Verify 4-digit return OTP & reverse commission", true, otpBody);
+  addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, commission & rating stats", true);
+
+  // Driver
+  addEndpoint("patch", "/api/v1/driver/availability", "Driver", "Toggle driver availability", true, driverAvailabilityBody);
+  addEndpoint("post", "/api/v1/driver/location", "Driver", "Update live driver GPS coordinates", true, driverLocationBody);
+  addEndpoint("get", "/api/v1/driver/orders/available", "Driver", "List ready multi-stop orders", true);
+  addEndpoint("get", "/api/v1/driver/orders/active", "Driver", "List driver active orders", true);
+  addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/accept", "Driver", "Accept order atomically (FOR UPDATE)", true);
+  addEndpoint("post", "/api/v1/driver/stops/{stopId}/arrive", "Driver", "Confirm arrival (200m soft geofence) & reveal 4-digit pickup OTP", true, driverLocationBody);
+  addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/deliver", "Driver", "Complete COD delivery & settle debt", true);
+  addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/fail-delivery", "Driver", "Fail delivery, issue Return OTPs, add debt & 2nd-strike auto-ban", true, failDeliveryBody);
+
+  // Admin & Shipping Manager
+  addEndpoint("get", "/api/v1/admin/settings", "Admin", "Get platform settings & feature flags", true);
+  addEndpoint("patch", "/api/v1/admin/settings", "Admin", "Update platform settings", true, settingsPatchBody);
+  addEndpoint("get", "/api/v1/admin/categories", "Admin", "List all categories", true);
+  addEndpoint("post", "/api/v1/admin/categories", "Admin", "Create new category", true, categoryBody);
+  addEndpoint("patch", "/api/v1/admin/categories/{id}", "Admin", "Update category", true, categoryBody.partial());
+  addEndpoint("get", "/api/v1/admin/delivery-zones", "Admin", "List delivery zones & village areas", true);
+  addEndpoint("post", "/api/v1/admin/delivery-zones", "Admin", "Create delivery zone group", true, zoneBody);
+  addEndpoint("patch", "/api/v1/admin/delivery-zones/{id}", "Admin", "Update delivery zone group fee", true, zoneBody.partial());
+  addEndpoint("post", "/api/v1/admin/delivery-areas", "Admin", "Create village/city area", true, areaBody);
+  addEndpoint("patch", "/api/v1/admin/delivery-areas/{id}", "Admin", "Update village/city area", true, areaBody.partial());
+  addEndpoint("get", "/api/v1/admin/master-products", "Admin", "List master catalog products & drafts", true);
+  addEndpoint("post", "/api/v1/admin/master-products", "Admin", "Create approved master product", true, masterProductBody);
+  addEndpoint("post", "/api/v1/admin/master-products/{id}/approve", "Admin", "Approve Open Food Facts draft", true);
+  addEndpoint("post", "/api/v1/admin/master-products/import", "Admin", "Bulk import master catalog items", true, importMasterBody);
+  addEndpoint("post", "/api/v1/admin/products/{id}/promote-to-master", "Admin", "Promote custom store product to master catalog", true, promoteMasterBody);
+  addEndpoint("post", "/api/v1/admin/stores", "Admin", "Create store & owner user", true, createStoreBody);
+  addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store or set commission override", true, updateStoreAdminBody);
+  addEndpoint("patch", "/api/v1/admin/products/{id}/commission", "Admin", "Set product commission override", true, productCommissionBody);
+  addEndpoint("post", "/api/v1/admin/drivers", "Admin", "Create driver account & profile", true, createDriverBody);
+  addEndpoint("post", "/api/v1/admin/orders/{id}/reassign-driver", "Admin", "Reassign driver & revoke old pickup OTPs", true, reassignDriverBody);
+  addEndpoint("get", "/api/v1/admin/settlements/preview", "Admin", "Preview weekly shipping settlement", true);
+  addEndpoint("post", "/api/v1/admin/settlements/close", "Admin", "Close weekly settlement period", true);
+  addEndpoint("get", "/api/v1/admin/issues", "Admin", "List customer order issues", true);
+  addEndpoint("patch", "/api/v1/admin/issues/{id}", "Admin", "Update/resolve customer order issue", true, updateIssueBody);
+  addEndpoint("patch", "/api/v1/admin/customers/{id}/ban", "Admin", "Ban/unban customer & revoke sessions", true, banCustomerBody);
+  addEndpoint("patch", "/api/v1/admin/customers/{id}/cod-block", "Admin", "Toggle customer COD block", true, codBlockBody);
+
+  const generator = new OpenApiGeneratorV3(registry.definitions);
+  return generator.generateDocument({
+    openapi: "3.0.3",
+    info: {
+      title: `${BRAND_NAME} API`,
+      version: "1.0.0",
+      description: "Multi-stop grocery & local delivery platform API for Nabroh & surrounding villages.",
+    },
+  });
+}
