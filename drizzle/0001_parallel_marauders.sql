@@ -1,0 +1,1 @@
+ALTER TABLE "order_stops" ADD COLUMN "customer_resolution_pending" boolean DEFAULT false NOT NULL;

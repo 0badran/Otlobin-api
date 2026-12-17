@@ -1,7 +1,6 @@
 node_modules/
 .env
 .idea/
-drizzle/
 uploads/
 *.log
 .DS_Store
