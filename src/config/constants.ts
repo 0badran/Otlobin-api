@@ -135,9 +135,22 @@ export const LEDGER_ENTRY_TYPES = {
   DELIVERY_FEE_ACCRUED: "delivery_fee_accrued",
   CUSTOMER_DEBT_ADDED: "customer_debt_added",
   CUSTOMER_DEBT_SETTLED: "customer_debt_settled",
-  WEEKLY_SETTLEMENT: "weekly_settlement",
 } as const;
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[keyof typeof LEDGER_ENTRY_TYPES];
+
+/**
+ * Ledger entry types settled by weekly_settlements (platform & shipping realized revenue).
+ * Driver cash custody entries (customer_collect_cash, store_payout_cash) and open customer
+ * receivables (customer_debt_added) intentionally remain settlement_id = NULL here.
+ */
+export const WEEKLY_SETTLEMENT_ENTRY_TYPES = [
+  LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+  LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
+  LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
+  LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
+] as const;
+
+export const SETTLEMENT_CLOSE_ADVISORY_LOCK_ID = 9_001_001;
 
 export const ORDER_ISSUE_TYPES = {
   MISSING_ITEM: "missing_item",

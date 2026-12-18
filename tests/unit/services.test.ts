@@ -14,6 +14,7 @@ import {
   resolveCommissionBps,
 } from "../../src/services/pricing.service.ts";
 import { isStoreCurrentlyOpen } from "../../src/services/store-hours.service.ts";
+import { parseCairoIsoDate } from "../../src/utils/validation.ts";
 
 test("Pricing: discounts, hierarchical commissions (10% & 5%), and delivery fees", () => {
   const pct = computeDiscountedUnitPrice(10000, DISCOUNT_TYPES.PERCENTAGE, 20, null);
@@ -118,4 +119,32 @@ test("Geo service calculates accurate Haversine distance", () => {
 
   const nearby = haversineDistanceMeters(31.189, 31.301, 31.1905, 31.301);
   assert.ok(nearby > 100 && nearby < 200);
+});
+
+test("Cairo ISO date parsing handles winter, summer DST, April gap, October repeat, and rejects non-ISO", () => {
+  // Winter (UTC+2)
+  assert.equal(parseCairoIsoDate("2026-12-01").toISOString(), "2026-11-30T22:00:00.000Z");
+  // Summer DST (UTC+3)
+  assert.equal(parseCairoIsoDate("2026-07-01").toISOString(), "2026-06-30T21:00:00.000Z");
+  // April spring-forward day (2026-04-24 midnight skips to 01:00+03:00 -> 2026-04-23T22:00:00Z)
+  assert.equal(parseCairoIsoDate("2026-04-24").toISOString(), "2026-04-23T22:00:00.000Z");
+  // Naive datetime in spring-forward gap shifts forward by 1h (00:30 -> 01:30+03:00)
+  assert.equal(parseCairoIsoDate("2026-04-24T00:30:00").toISOString(), "2026-04-23T22:30:00.000Z");
+  // Naive datetime in October repeated hour picks earlier (+03:00) under compatible disambiguation
+  assert.equal(parseCairoIsoDate("2026-10-29T23:30:00").toISOString(), "2026-10-29T20:30:00.000Z");
+  // Explicit offsets preserved
+  assert.equal(
+    parseCairoIsoDate("2026-12-01T00:00:00+02:00").toISOString(),
+    "2026-11-30T22:00:00.000Z",
+  );
+  assert.equal(
+    parseCairoIsoDate("2026-11-30T22:00:00.000Z").toISOString(),
+    "2026-11-30T22:00:00.000Z",
+  );
+
+  // Non-ISO and invalid calendar dates rejected
+  assert.throws(() => parseCairoIsoDate("12/01/2026"));
+  assert.throws(() => parseCairoIsoDate("2026-12-01 00:00:00"));
+  assert.throws(() => parseCairoIsoDate("2026-02-30"));
+  assert.throws(() => parseCairoIsoDate("2026-02-29"));
 });

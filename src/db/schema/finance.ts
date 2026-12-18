@@ -1,5 +1,9 @@
+import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
+  check,
+  index,
   integer,
   pgTable,
   serial,
@@ -33,48 +37,66 @@ export const platformSettings = pgTable("platform_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const weeklySettlements = pgTable("weekly_settlements", {
-  id: serial("id").primaryKey(),
-  periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
-  periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
-  totalOrdersCount: integer("total_orders_count").notNull().default(0),
-  totalGrossSalesPiasters: integer("total_gross_sales_piasters").notNull().default(0),
-  totalPlatformCommissionPiasters: integer("total_platform_commission_piasters")
-    .notNull()
-    .default(0),
-  totalShippingDeliveryFeePiasters: integer("total_shipping_delivery_fee_piasters")
-    .notNull()
-    .default(0),
-  totalCustomerDebtCollectedPiasters: integer("total_customer_debt_collected_piasters")
-    .notNull()
-    .default(0),
-  netDueToPlatformPiasters: integer("net_due_to_platform_piasters").notNull().default(0),
-  status: varchar("status", { length: 20 }).notNull().default("open"),
-  settledByAdminId: integer("settled_by_admin_id").references(() => users.id, {
-    onDelete: "set null",
-  }),
-  settledAt: timestamp("settled_at", { withTimezone: true }),
-  notes: text("notes"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const weeklySettlements = pgTable(
+  "weekly_settlements",
+  {
+    id: serial("id").primaryKey(),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    totalOrdersCount: integer("total_orders_count").notNull().default(0),
+    totalGrossSalesPiasters: bigint("total_gross_sales_piasters", { mode: "number" })
+      .notNull()
+      .default(0),
+    totalPlatformCommissionPiasters: bigint("total_platform_commission_piasters", { mode: "number" })
+      .notNull()
+      .default(0),
+    totalShippingDeliveryFeePiasters: bigint("total_shipping_delivery_fee_piasters", {
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    totalCustomerDebtCollectedPiasters: bigint("total_customer_debt_collected_piasters", {
+      mode: "number",
+    })
+      .notNull()
+      .default(0),
+    netDueToPlatformPiasters: bigint("net_due_to_platform_piasters", { mode: "number" })
+      .notNull()
+      .default(0),
+    status: varchar("status", { length: 20 }).notNull().default("open"),
+    settledByAdminId: integer("settled_by_admin_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [check("weekly_settlements_valid_period", sql`${table.periodStart} < ${table.periodEnd}`)],
+);
 
-export const financialLedger = pgTable("financial_ledger", {
-  id: serial("id").primaryKey(),
-  parentOrderId: integer("parent_order_id").references(() => parentOrders.id, {
-    onDelete: "set null",
-  }),
-  orderStopId: integer("order_stop_id").references(() => orderStops.id, {
-    onDelete: "set null",
-  }),
-  storeId: integer("store_id").references(() => stores.id, { onDelete: "set null" }),
-  driverId: integer("driver_id").references(() => users.id, { onDelete: "set null" }),
-  customerId: integer("customer_id").references(() => users.id, { onDelete: "set null" }),
-  settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
-    onDelete: "set null",
-  }),
-  accountScope: varchar("account_scope", { length: 30 }).notNull(),
-  entryType: varchar("entry_type", { length: 40 }).notNull(),
-  amountPiasters: integer("amount_piasters").notNull(),
-  note: text("note"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const financialLedger = pgTable(
+  "financial_ledger",
+  {
+    id: serial("id").primaryKey(),
+    parentOrderId: integer("parent_order_id").references(() => parentOrders.id, {
+      onDelete: "set null",
+    }),
+    orderStopId: integer("order_stop_id").references(() => orderStops.id, {
+      onDelete: "set null",
+    }),
+    storeId: integer("store_id").references(() => stores.id, { onDelete: "set null" }),
+    driverId: integer("driver_id").references(() => users.id, { onDelete: "set null" }),
+    customerId: integer("customer_id").references(() => users.id, { onDelete: "set null" }),
+    settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
+      onDelete: "set null",
+    }),
+    accountScope: varchar("account_scope", { length: 30 }).notNull(),
+    entryType: varchar("entry_type", { length: 40 }).notNull(),
+    amountPiasters: integer("amount_piasters").notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("financial_ledger_settlement_created_idx").on(table.settlementId, table.createdAt),
+  ],
+);

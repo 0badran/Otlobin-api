@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import test, { after, before } from "node:test";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import sharp from "sharp";
 import request from "supertest";
 import { createApp } from "../../src/app.ts";
+import { LEDGER_ENTRY_TYPES } from "../../src/config/constants.ts";
 import { db, pool } from "../../src/db/index.ts";
 import {
   carts,
   deliveryAreas,
   deliveryZones,
+  financialLedger,
   masterProducts,
   orderStops,
   parentOrders,
@@ -18,7 +20,9 @@ import {
   storeCategories,
   stores,
   users,
+  weeklySettlements,
 } from "../../src/db/schema/index.ts";
+import { errorHandler } from "../../src/middlewares/error.middleware.ts";
 import { seedDatabase } from "../../src/db/seed.ts";
 import { processPendingSlaEscalations } from "../../src/jobs/sla-escalation.job.ts";
 import { getTestOtpForPhone } from "../../src/services/notification.service.ts";
@@ -84,6 +88,7 @@ async function loginCustomer(phone: string, name?: string) {
 
 before(async () => {
   await fs.rm("/tmp/otlob-in-test-uploads", { recursive: true, force: true });
+  await db.execute(sql`TRUNCATE TABLE weekly_settlements, financial_ledger RESTART IDENTITY`);
   await seedDatabase();
   adminToken = await loginStaff("01000000001", "Admin@123456");
 
@@ -1120,4 +1125,375 @@ test("Audit coverage: store staff, device tokens, allowMultiStop, promote-to-mas
     .post(`/api/v1/store/stops/${smStop.id}/accept`)
     .set("Authorization", `Bearer ${supermarketStaffToken}`);
   assert.equal(smAcc.body.order.status, "ready_for_driver");
+});
+
+test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retries, concurrency & DB constraints", async (t) => {
+  await db.execute(sql`TRUNCATE TABLE weekly_settlements, financial_ledger RESTART IDENTITY`);
+
+  const phoneSuffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`011${phoneSuffix}01`.slice(0, 11), "عميل التسويات");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201);
+  const addressId = addrRes.body.address.id as number;
+
+  async function createAndDeliverOrder(customerToken: string, variantId: number, driverToken: string) {
+    await request(app).delete("/api/v1/cart").set("Authorization", `Bearer ${customerToken}`);
+    const addRes = await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ variantId, quantity: 1 });
+    assert.equal(addRes.status, 200);
+
+    const co = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${customerToken}`)
+      .send({ addressId });
+    assert.equal(co.status, 201);
+    const orderId = co.body.order.id as number;
+    const stopId = co.body.stops[0].id as number;
+
+    const acc = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(acc.status, 200);
+
+    const drvAcc = await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/accept`)
+      .set("Authorization", `Bearer ${driverToken}`);
+    assert.equal(drvAcc.status, 200);
+
+    const arr = await request(app)
+      .post(`/api/v1/driver/stops/${stopId}/arrive`)
+      .set("Authorization", `Bearer ${driverToken}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    assert.equal(arr.status, 200);
+
+    const ver = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arr.body.pickupCode });
+    assert.equal(ver.status, 200);
+
+    const del = await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/deliver`)
+      .set("Authorization", `Bearer ${driverToken}`);
+    assert.equal(del.status, 200);
+
+    return del.body.order as {
+      id: number;
+      subtotalPiasters: number;
+      totalPlatformCommissionPiasters: number;
+      baseDeliveryFeePiasters: number;
+      extraStopsFeePiasters: number;
+      appliedDebtPiasters: number;
+    };
+  }
+
+  // Create a failed order in W1 so W1 has store_payout_cash + customer_debt_added (no revenue)
+  const addFail = await request(app)
+    .post("/api/v1/cart/items")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+  assert.equal(addFail.status, 200);
+  const coFail = await request(app)
+    .post("/api/v1/orders/checkout")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ addressId });
+  const failOrderId = coFail.body.order.id as number;
+  const failStopId = coFail.body.stops[0].id as number;
+  await request(app)
+    .post(`/api/v1/store/stops/${failStopId}/accept`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`);
+  await request(app)
+    .post(`/api/v1/driver/orders/${failOrderId}/accept`)
+    .set("Authorization", `Bearer ${driver1Token}`);
+  const arrFail = await request(app)
+    .post(`/api/v1/driver/stops/${failStopId}/arrive`)
+    .set("Authorization", `Bearer ${driver1Token}`)
+    .send({ lat: 31.189, lng: 31.301 });
+  await request(app)
+    .post(`/api/v1/store/stops/${failStopId}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({ code: arrFail.body.pickupCode });
+  await request(app)
+    .post(`/api/v1/driver/orders/${failOrderId}/fail-delivery`)
+    .set("Authorization", `Bearer ${driver1Token}`)
+    .send({ reason: "customer_refused", deliveryFeePaidByCustomer: false });
+
+  // Place failed order's ledger rows (store_payout_cash & customer_debt_added) into W1 [2026-01-01, 2026-01-08) Cairo
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-01-05T12:00:00+02:00") })
+    .where(eq(financialLedger.parentOrderId, failOrderId));
+
+  // Create Order 2: created at 2026-01-07T23:50:00+02:00 (W1) and delivered at 2026-01-08T00:10:00+02:00 (W2),
+  // which also collects the 1500 piasters debt from the failed order!
+  const crossMidnightOrder = await createAndDeliverOrder(cust.accessToken, bakeryVariantId, driver1Token);
+  assert.equal(crossMidnightOrder.appliedDebtPiasters, 1500);
+
+  await db
+    .update(parentOrders)
+    .set({ createdAt: new Date("2026-01-07T23:50:00+02:00") })
+    .where(eq(parentOrders.id, crossMidnightOrder.id));
+  // Keep store_payout_cash of crossMidnightOrder in W1 (23:55) while delivery ledger rows land in W2 (00:10)
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-01-07T23:55:00+02:00") })
+    .where(
+      and(
+        eq(financialLedger.parentOrderId, crossMidnightOrder.id),
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_CASH),
+      ),
+    );
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-01-08T00:10:00+02:00") })
+    .where(
+      and(
+        eq(financialLedger.parentOrderId, crossMidnightOrder.id),
+        inArray(financialLedger.entryType, [
+          LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+          LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
+          LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
+          LEDGER_ENTRY_TYPES.CUSTOMER_COLLECT_CASH,
+        ]),
+      ),
+    );
+
+  // Create Order 3 for an isolated W3 concurrency window [2026-01-15, 2026-01-22)
+  const w3Order = await createAndDeliverOrder(cust.accessToken, bakeryVariantId, driver1Token);
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-01-16T12:00:00+02:00") })
+    .where(eq(financialLedger.parentOrderId, w3Order.id));
+
+  await t.test("W1 with only store_payout_cash & customer_debt_added has no settleable entries and returns 409 on close", async () => {
+    const prev = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-01-01&to=2026-01-08")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(prev.status, 200);
+    assert.equal(prev.body.preview.totalOrdersCount, 0);
+    assert.equal(prev.body.preview.totalGrossSalesPiasters, 0);
+    assert.equal(prev.body.preview.hasUnsettledEntries, false);
+    assert.equal(prev.body.preview.canClose, false);
+
+    const closeW1 = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-01", to: "2026-01-08" });
+    assert.equal(closeW1.status, 409);
+    assert.equal(closeW1.body.error.code, "NO_UNSETTLED_ENTRIES");
+  });
+
+  await t.test("Preview on W3 returns 200 with unsettledGap warning while close blocks with 409 + oldestUnsettledAt", async () => {
+    const prevW3 = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-01-15&to=2026-01-22")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(prevW3.status, 200);
+    assert.equal(prevW3.body.preview.canClose, false);
+    assert.equal(prevW3.body.preview.unsettledGap.type, "UNSETTLED_ENTRIES_BEFORE_FROM");
+    assert.equal(
+      new Date(prevW3.body.preview.unsettledGap.oldestUnsettledAt).toISOString(),
+      "2026-01-07T22:10:00.000Z",
+    );
+
+    const closeW3Blocked = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-15", to: "2026-01-22" });
+    assert.equal(closeW3Blocked.status, 409);
+    assert.equal(closeW3Blocked.body.error.code, "UNSETTLED_ENTRIES_BEFORE_FROM");
+    assert.equal(
+      closeW3Blocked.body.error.details.oldestUnsettledAt,
+      "2026-01-07T22:10:00.000Z",
+    );
+  });
+
+  let closedW2Id = 0;
+
+  await t.test("W2 captures 23:50->00:10 order completely, parses Africa/Cairo dates, matches preview & computes full net", async () => {
+    const prevW2 = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-01-08&to=2026-01-15")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(prevW2.status, 200);
+    assert.equal(prevW2.body.preview.canClose, true);
+    assert.equal(prevW2.body.preview.totalOrdersCount, 1);
+    assert.equal(prevW2.body.preview.totalGrossSalesPiasters, 1500);
+    assert.equal(prevW2.body.preview.totalPlatformCommissionPiasters, 150);
+    assert.equal(prevW2.body.preview.totalShippingDeliveryFeePiasters, 1500);
+    assert.equal(prevW2.body.preview.totalCustomerDebtCollectedPiasters, 1500);
+    assert.equal(prevW2.body.preview.netDueToPlatformPiasters, 3150);
+
+    const closeW2 = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-08", to: "2026-01-15", notes: "Week 2 Cairo" });
+    assert.equal(closeW2.status, 201);
+    const s = closeW2.body.settlement;
+    closedW2Id = s.id;
+    assert.equal(s.periodStart, "2026-01-07T22:00:00.000Z");
+    assert.equal(s.periodEnd, "2026-01-14T22:00:00.000Z");
+    assert.equal(s.totalOrdersCount, prevW2.body.preview.totalOrdersCount);
+    assert.equal(s.totalGrossSalesPiasters, prevW2.body.preview.totalGrossSalesPiasters);
+    assert.equal(s.netDueToPlatformPiasters, 3150);
+
+    // store_payout_cash, customer_collect_cash, customer_debt_added remain settlement_id IS NULL
+    const nonWeeklyRows = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        inArray(financialLedger.entryType, [
+          LEDGER_ENTRY_TYPES.STORE_PAYOUT_CASH,
+          LEDGER_ENTRY_TYPES.CUSTOMER_COLLECT_CASH,
+          LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_ADDED,
+        ]),
+      );
+    assert.ok(nonWeeklyRows.length > 0);
+    assert.ok(nonWeeklyRows.every((r) => r.settlementId === null));
+  });
+
+  await t.test("Preview on closed W2 returns 200 with conflict; retry close returns 409 with existing settlement; overlap returns 409", async () => {
+    const prevClosed = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-01-08&to=2026-01-15")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(prevClosed.status, 200);
+    assert.equal(prevClosed.body.preview.canClose, false);
+    assert.equal(prevClosed.body.preview.conflict.type, "SETTLEMENT_ALREADY_CLOSED");
+    assert.equal(prevClosed.body.preview.conflict.existingSettlement.id, closedW2Id);
+
+    const retryClose = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-08", to: "2026-01-15" });
+    assert.equal(retryClose.status, 409);
+    assert.equal(retryClose.body.error.code, "SETTLEMENT_ALREADY_CLOSED");
+    assert.equal(retryClose.body.error.details.settlement.id, closedW2Id);
+
+    const overlapClose = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-10", to: "2026-01-16" });
+    assert.equal(overlapClose.status, 409);
+    assert.equal(overlapClose.body.error.code, "SETTLEMENT_PERIOD_OVERLAP");
+    assert.equal(overlapClose.body.error.details.conflictingSettlement.id, closedW2Id);
+  });
+
+  await t.test("Concurrent close on isolated W3 window allows exactly one 201 and rejects the other with 409", async () => {
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post("/api/v1/admin/settlements/close")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ from: "2026-01-15", to: "2026-01-22" }),
+      request(app)
+        .post("/api/v1/admin/settlements/close")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ from: "2026-01-15", to: "2026-01-22" }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 409]);
+    const winner = r1.status === 201 ? r1 : r2;
+    const loser = r1.status === 409 ? r1 : r2;
+    assert.equal(loser.body.error.code, "SETTLEMENT_ALREADY_CLOSED");
+    assert.equal(loser.body.error.details.settlement.id, winner.body.settlement.id);
+  });
+
+  await t.test("Validation rejects future end date, inverted/equal range, and non-ISO dates with 400", async () => {
+    const futureTo = new Date(Date.now() + 3600_000).toISOString();
+    const futureRes = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-22", to: futureTo });
+    assert.equal(futureRes.status, 400);
+    assert.equal(futureRes.body.error.code, "SETTLEMENT_PERIOD_NOT_ENDED");
+
+    const equalRes = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-01-22", to: "2026-01-22" });
+    assert.equal(equalRes.status, 400);
+
+    const badFormatRes = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=01/22/2026&to=2026-01-29")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(badFormatRes.status, 400);
+  });
+
+  await t.test("DB constraints enforce exclusion (23P01), valid period (23514), and unique (23505) without 500", async () => {
+    // Direct DB insert overlapping W2 triggers 23P01 -> errorHandler maps to 409
+    let caughtOverlap: unknown;
+    try {
+      await pool.query(
+        "INSERT INTO weekly_settlements (period_start, period_end, status) VALUES ($1, $2, 'settled')",
+        ["2026-01-08T00:00:00Z", "2026-01-12T00:00:00Z"],
+      );
+    } catch (err) {
+      caughtOverlap = err;
+    }
+    assert.ok(caughtOverlap);
+    assert.equal((caughtOverlap as { code: string }).code, "23P01");
+
+    // Direct DB insert with period_start >= period_end triggers 23514 -> errorHandler maps to 400
+    let caughtCheck: unknown;
+    try {
+      await pool.query(
+        "INSERT INTO weekly_settlements (period_start, period_end, status) VALUES ($1, $2, 'settled')",
+        ["2026-02-10T00:00:00Z", "2026-02-01T00:00:00Z"],
+      );
+    } catch (err) {
+      caughtCheck = err;
+    }
+    assert.ok(caughtCheck);
+    assert.equal((caughtCheck as { code: string }).code, "23514");
+
+    // Verify errorHandler maps 23P01 -> 409 and 23514 -> 400 cleanly
+    const mockRes = () => {
+      const state = { status: 0, body: null as unknown };
+      return {
+        state,
+        res: {
+          status(code: number) {
+            state.status = code;
+            return this;
+          },
+          json(payload: unknown) {
+            state.body = payload;
+            return this;
+          },
+        } as unknown as Parameters<typeof errorHandler>[2],
+      };
+    };
+
+    const rOverlap = mockRes();
+    errorHandler(caughtOverlap, {} as Parameters<typeof errorHandler>[1], rOverlap.res, (() => {}) as Parameters<typeof errorHandler>[3]);
+    assert.equal(rOverlap.state.status, 409);
+
+    const rCheck = mockRes();
+    errorHandler(caughtCheck, {} as Parameters<typeof errorHandler>[1], rCheck.res, (() => {}) as Parameters<typeof errorHandler>[3]);
+    assert.equal(rCheck.state.status, 400);
+
+    // 23505 duplicate phone on admin create-driver returns 409 DUPLICATE_RESOURCE instead of 500
+    const dupPhone = `0109${phoneSuffix}9`.slice(0, 11);
+    const d1 = await request(app)
+      .post("/api/v1/admin/drivers")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "سائق أول", phone: dupPhone, password: "Password@123" });
+    assert.equal(d1.status, 201);
+    const d2 = await request(app)
+      .post("/api/v1/admin/drivers")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "سائق مكرر", phone: dupPhone, password: "Password@123" });
+    assert.equal(d2.status, 409);
+    assert.equal(d2.body.error.code, "DUPLICATE_RESOURCE");
+  });
 });

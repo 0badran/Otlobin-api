@@ -12,6 +12,20 @@ export function notFoundHandler(_req: Request, res: Response): void {
   });
 }
 
+function extractPgErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") {
+    return undefined;
+  }
+  const record = err as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof record.code === "string") {
+    return record.code;
+  }
+  if (typeof record.cause?.code === "string") {
+    return record.cause.code;
+  }
+  return undefined;
+}
+
 export function errorHandler(
   err: unknown,
   _req: Request,
@@ -34,6 +48,35 @@ export function errorHandler(
       error: {
         code: "UPLOAD_ERROR",
         message: err.code === "LIMIT_FILE_SIZE" ? "Image exceeds 5MB limit" : err.message,
+      },
+    });
+    return;
+  }
+
+  const pgCode = extractPgErrorCode(err);
+  if (pgCode === "23P01") {
+    res.status(409).json({
+      error: {
+        code: "SETTLEMENT_PERIOD_OVERLAP",
+        message: "Settlement period overlaps an existing settlement",
+      },
+    });
+    return;
+  }
+  if (pgCode === "23505") {
+    res.status(409).json({
+      error: {
+        code: "DUPLICATE_RESOURCE",
+        message: "Resource already exists",
+      },
+    });
+    return;
+  }
+  if (pgCode === "23514") {
+    res.status(400).json({
+      error: {
+        code: "CONSTRAINT_VIOLATION",
+        message: "Request violates a database constraint",
       },
     });
     return;

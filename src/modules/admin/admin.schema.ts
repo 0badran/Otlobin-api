@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ORDER_ISSUE_STATUSES, UNIT_TYPES, VEHICLE_TYPES } from "../../config/constants.ts";
 import {
+  cairoDateSchema,
   egyptPhoneSchema,
   idParamSchema,
   latSchema,
@@ -118,14 +119,24 @@ export const createDriverBody = z.object({
 
 export const reassignDriverBody = z.object({ newDriverId: z.number().int().positive() });
 
-export const settlementRangeQuery = z.object({
-  from: z.coerce.date(),
-  to: z.coerce.date(),
+const settlementRangeBase = z.object({
+  from: cairoDateSchema,
+  to: cairoDateSchema,
 });
 
-export const closeSettlementBody = settlementRangeQuery.extend({
-  notes: z.string().max(500).optional(),
-});
+export const settlementRangeQuery = settlementRangeBase.refine(
+  (data) => data.from.getTime() < data.to.getTime(),
+  { message: "'from' must be strictly before 'to'", path: ["to"] },
+);
+
+export const closeSettlementBody = settlementRangeBase
+  .extend({
+    notes: z.string().max(500).optional(),
+  })
+  .refine((data) => data.from.getTime() < data.to.getTime(), {
+    message: "'from' must be strictly before 'to'",
+    path: ["to"],
+  });
 
 export const updateIssueBody = z.object({
   status: z.enum([
