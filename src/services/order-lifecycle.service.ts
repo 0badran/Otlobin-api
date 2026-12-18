@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   CUSTOMER_DISPLAY_STATUSES,
   OTP_TYPES,
@@ -15,6 +15,8 @@ import {
   orderStatusHistory,
   orderStops,
   parentOrders,
+  stores,
+  users,
 } from "../db/schema/index.ts";
 import { getPlatformSettingsRow } from "./cart-pricing.service.ts";
 import { verifyOtpHash } from "./otp.service.ts";
@@ -331,4 +333,89 @@ export async function verifyStopOtpRecord(
 
   await tx.update(orderOtps).set({ verifiedAt: now }).where(eq(orderOtps.id, otp.id));
   return otp;
+}
+
+export interface ListReturnedStopsFilters {
+  from?: Date;
+  to?: Date;
+  storeId?: number;
+  driverId?: number;
+  reason?: string;
+  status?: "returning" | "returned";
+}
+
+/**
+ * Queries returning/returned order stops joined with parent order, store, and driver details.
+ * Date filtering uses COALESCE(returned_at, updated_at) on half-open [from, to) so in-transit
+ * returning stops remain visible.
+ */
+export async function listReturnedStops(executor: DbOrTx, filters: ListReturnedStopsFilters = {}) {
+  const effectiveDate = sql`coalesce(${orderStops.returnedAt}, ${orderStops.updatedAt})`;
+  const conditions = [
+    filters.status
+      ? eq(orderStops.status, filters.status)
+      : inArray(orderStops.status, [STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]),
+  ];
+
+  if (filters.from) {
+    conditions.push(gte(effectiveDate, filters.from));
+  }
+  if (filters.to) {
+    conditions.push(lt(effectiveDate, filters.to));
+  }
+  if (filters.storeId !== undefined) {
+    conditions.push(eq(orderStops.storeId, filters.storeId));
+  }
+  if (filters.driverId !== undefined) {
+    conditions.push(eq(parentOrders.driverId, filters.driverId));
+  }
+  if (filters.reason !== undefined) {
+    conditions.push(eq(orderStops.cancelReason, filters.reason));
+  }
+
+  const rows = await executor
+    .select({
+      stopId: orderStops.id,
+      stopCode: orderStops.stopCode,
+      orderId: parentOrders.id,
+      orderNumber: parentOrders.orderNumber,
+      storeId: stores.id,
+      storeName: stores.name,
+      driverId: users.id,
+      driverName: users.name,
+      driverPhone: users.phone,
+      status: orderStops.status,
+      reason: orderStops.cancelReason,
+      returnedAt: orderStops.returnedAt,
+      returnedAmountPiasters: orderStops.driverPayStorePiasters,
+    })
+    .from(orderStops)
+    .innerJoin(parentOrders, eq(orderStops.parentOrderId, parentOrders.id))
+    .innerJoin(stores, eq(orderStops.storeId, stores.id))
+    .leftJoin(users, eq(parentOrders.driverId, users.id))
+    .where(and(...conditions))
+    .orderBy(desc(effectiveDate), desc(orderStops.id));
+
+  return rows.map((row) => ({
+    stopId: row.stopId,
+    stopCode: row.stopCode,
+    orderId: row.orderId,
+    orderNumber: row.orderNumber,
+    store: {
+      id: row.storeId,
+      name: row.storeName,
+    },
+    driver:
+      row.driverId !== null
+        ? {
+            id: row.driverId,
+            name: row.driverName,
+            phone: row.driverPhone,
+          }
+        : null,
+    status: row.status,
+    reason: row.reason,
+    returnedAt: row.returnedAt,
+    returnedAmountPiasters: row.returnedAmountPiasters,
+  }));
 }

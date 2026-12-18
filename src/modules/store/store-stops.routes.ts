@@ -27,11 +27,19 @@ import {
 } from "../../services/notification.service.ts";
 import {
   isStopDropped,
+  listReturnedStops,
   syncParentOrderTotalsAndState,
   verifyStopOtpRecord,
 } from "../../services/order-lifecycle.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
-import { getStoreId, otpBody, reasonBody, shortageBody, stopIdParam } from "./store.schema.ts";
+import {
+  getStoreId,
+  otpBody,
+  reasonBody,
+  shortageBody,
+  stopIdParam,
+  storeReturnsQuerySchema,
+} from "./store.schema.ts";
 
 export const storeStopsRouter = Router();
 
@@ -455,10 +463,20 @@ storeStopsRouter.post(
         orderStopId: stop.id,
         storeId: stop.storeId,
         driverId: otp.driverId,
-        accountScope: "platform",
-        entryType: LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
-        amountPiasters: -stop.commissionPiasters,
-        note: `Commission zeroed upon return OTP for stop ${stop.stopCode}`,
+        accountScope: "store",
+        entryType: LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED,
+        amountPiasters: -stop.driverPayStorePiasters,
+        note: `Store refunded cash to driver upon return OTP for stop ${stop.stopCode}`,
+      });
+
+      await tx.insert(orderStatusHistory).values({
+        parentOrderId: stop.parentOrderId,
+        orderStopId: stop.id,
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        fromStatus: STOP_STATUSES.RETURNING,
+        toStatus: STOP_STATUSES.RETURNED,
+        note: "Store verified return OTP and refunded cash to driver",
       });
 
       const remainingReturning = await tx
@@ -479,12 +497,32 @@ storeStopsRouter.post(
           .where(eq(parentOrders.id, stop.parentOrderId))
           .returning();
         updatedParent = p;
+
+        await tx.insert(orderStatusHistory).values({
+          parentOrderId: stop.parentOrderId,
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          fromStatus: PARENT_ORDER_STATUSES.RETURNING,
+          toStatus: PARENT_ORDER_STATUSES.RETURNED,
+          note: "All returning stops verified and returned",
+        });
       }
 
       return { stopId, updatedParent };
     });
 
     res.json(result);
+  },
+);
+
+storeStopsRouter.get(
+  "/returns",
+  validate({ query: storeReturnsQuerySchema }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const filters = req.validatedQuery as z.infer<typeof storeReturnsQuerySchema>;
+    const returns = await listReturnedStops(db, { ...filters, storeId });
+    res.json({ returns });
   },
 );
 

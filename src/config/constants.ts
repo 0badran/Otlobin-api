@@ -129,6 +129,7 @@ export type DeliveryFailureReason = (typeof DELIVERY_FAILURE_REASONS)[keyof type
 
 export const LEDGER_ENTRY_TYPES = {
   STORE_PAYOUT_CASH: "store_payout_cash",
+  STORE_PAYOUT_REVERSED: "store_payout_reversed",
   CUSTOMER_COLLECT_CASH: "customer_collect_cash",
   COMMISSION_ACCRUED: "commission_accrued",
   COMMISSION_REVERSED_RETURN: "commission_reversed_return",
@@ -140,12 +141,11 @@ export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[keyof typeof LEDGER_EN
 
 /**
  * Ledger entry types settled by weekly_settlements (platform & shipping realized revenue).
- * Driver cash custody entries (customer_collect_cash, store_payout_cash) and open customer
- * receivables (customer_debt_added) intentionally remain settlement_id = NULL here.
+ * Driver cash custody entries (customer_collect_cash, store_payout_cash, store_payout_reversed)
+ * and open customer receivables (customer_debt_added) intentionally remain settlement_id = NULL here.
  */
 export const WEEKLY_SETTLEMENT_ENTRY_TYPES = [
   LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
-  LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
   LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
   LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
 ] as const;

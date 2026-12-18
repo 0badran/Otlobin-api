@@ -27,7 +27,10 @@ import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
 import { emitAndPushToUser } from "../../services/notification.service.ts";
-import { revokePendingStopPickupOtps } from "../../services/order-lifecycle.service.ts";
+import {
+  listReturnedStops,
+  revokePendingStopPickupOtps,
+} from "../../services/order-lifecycle.service.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
@@ -39,6 +42,7 @@ import {
   createStoreBody,
   productCommissionBody,
   reassignDriverBody,
+  returnsQuerySchema,
   settlementRangeQuery,
   updateIssueBody,
   updateStoreAdminBody,
@@ -160,20 +164,18 @@ async function aggregateSettlementMetrics(
   }
 
   const commissionAccrued = byType.get(LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED) ?? 0;
-  const commissionReversed = byType.get(LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN) ?? 0;
-  const netCommissionDue = commissionAccrued + commissionReversed;
   const totalShippingDeliveryFeePiasters = byType.get(LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED) ?? 0;
   const totalCustomerDebtCollectedPiasters =
     byType.get(LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED) ?? 0;
   const netDueToPlatformPiasters =
-    netCommissionDue + totalShippingDeliveryFeePiasters + totalCustomerDebtCollectedPiasters;
+    commissionAccrued + totalShippingDeliveryFeePiasters + totalCustomerDebtCollectedPiasters;
 
   return {
     periodStart: from,
     periodEnd: to,
     totalOrdersCount,
     totalGrossSalesPiasters,
-    totalPlatformCommissionPiasters: netCommissionDue,
+    totalPlatformCommissionPiasters: commissionAccrued,
     totalShippingDeliveryFeePiasters,
     totalCustomerDebtCollectedPiasters,
     netDueToPlatformPiasters,
@@ -447,6 +449,16 @@ adminOperationsRouter.get("/issues", async (_req, res) => {
   const issues = await db.select().from(orderIssues).orderBy(desc(orderIssues.createdAt)).limit(50);
   res.json({ issues });
 });
+
+adminOperationsRouter.get(
+  "/returns",
+  validate({ query: returnsQuerySchema }),
+  async (req, res) => {
+    const filters = req.validatedQuery as z.infer<typeof returnsQuerySchema>;
+    const returns = await listReturnedStops(db, filters);
+    res.json({ returns });
+  },
+);
 
 adminOperationsRouter.patch(
   "/issues/:id",

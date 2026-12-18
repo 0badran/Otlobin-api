@@ -166,7 +166,8 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/store/stops/{stopId}/reject", "Store", "Reject stop", true, reasonBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/emergency-cancel", "Store", "Emergency cancel accepted stop", true, reasonBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-pickup", "Store", "Verify 4-digit pickup OTP & lock customer cancel", true, otpBody);
-  addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-return", "Store", "Verify 4-digit return OTP & reverse commission", true, otpBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-return", "Store", "Verify 4-digit return OTP & record store cash refund", true, otpBody);
+  addEndpoint("get", "/api/v1/store/returns", "Store", "List store returning and returned stops", true);
   addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, commission & rating stats", true);
 
   // Driver
@@ -203,6 +204,7 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/admin/settlements/preview", "Admin", "Preview weekly shipping settlement", true);
   addEndpoint("post", "/api/v1/admin/settlements/close", "Admin", "Close weekly settlement period", true);
   addEndpoint("get", "/api/v1/admin/issues", "Admin", "List customer order issues", true);
+  addEndpoint("get", "/api/v1/admin/returns", "Admin", "List returning and returned stops with filters", true);
   addEndpoint("patch", "/api/v1/admin/issues/{id}", "Admin", "Update/resolve customer order issue", true, updateIssueBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/ban", "Admin", "Ban/unban customer & revoke sessions", true, banCustomerBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/cod-block", "Admin", "Toggle customer COD block", true, codBlockBody);

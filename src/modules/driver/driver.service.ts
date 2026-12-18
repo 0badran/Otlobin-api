@@ -317,7 +317,11 @@ export async function failOrderDelivery(
     for (const stop of pickedUpStops) {
       await tx
         .update(orderStops)
-        .set({ status: STOP_STATUSES.RETURNING, updatedAt: now })
+        .set({
+          status: STOP_STATUSES.RETURNING,
+          cancelReason: input.reason,
+          updatedAt: now,
+        })
         .where(eq(orderStops.id, stop.id));
 
       const code = generateNumericOtp(4);

@@ -6,6 +6,7 @@ import sharp from "sharp";
 import request from "supertest";
 import { createApp } from "../../src/app.ts";
 import { LEDGER_ENTRY_TYPES } from "../../src/config/constants.ts";
+import { backfillLegacyReturnLedger } from "../../src/db/backfill-return-ledger.ts";
 import { db, pool } from "../../src/db/index.ts";
 import {
   carts,
@@ -13,6 +14,7 @@ import {
   deliveryZones,
   financialLedger,
   masterProducts,
+  orderStatusHistory,
   orderStops,
   parentOrders,
   products,
@@ -878,7 +880,7 @@ test("COD Failure Debt Lifecycle, Return OTP Commission Reversal & 2nd-Strike Au
   assert.equal(fail1.body.customerAutoBanned, false);
   assert.equal(fail1.body.addedDebtPiasters, 1500);
 
-  // Store verifies Return OTP -> reverses commission & sets parent returned
+  // Store verifies Return OTP -> refunds store cash payout (no commission reversal) & sets parent returned
   const retCode = fail1.body.returnOtps[0].returnCode as string;
   const verifyReturn = await request(app)
     .post(`/api/v1/store/stops/${first.stopId}/verify-return`)
@@ -886,6 +888,20 @@ test("COD Failure Debt Lifecycle, Return OTP Commission Reversal & 2nd-Strike Au
     .send({ code: retCode });
   assert.equal(verifyReturn.status, 200);
   assert.equal(verifyReturn.body.updatedParent.status, "returned");
+
+  const firstStopLedger = await db
+    .select()
+    .from(financialLedger)
+    .where(eq(financialLedger.orderStopId, first.stopId));
+  assert.equal(
+    firstStopLedger.filter((l) => l.entryType === LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN).length,
+    0,
+  );
+  const storeRefundRow = firstStopLedger.find(
+    (l) => l.entryType === LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED,
+  );
+  assert.ok(storeRefundRow);
+  assert.equal(storeRefundRow.amountPiasters, -1350);
 
   // Next order attaches 1500 piasters debt automatically, and concurrent checkout won't double-book it
   await request(app)
@@ -1496,4 +1512,385 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(d2.status, 409);
     assert.equal(d2.body.error.code, "DUPLICATE_RESOURCE");
   });
+});
+
+test("Return ledger integrity, returns endpoints & backfill script", async (t) => {
+  await db.execute(sql`TRUNCATE TABLE weekly_settlements, financial_ledger RESTART IDENTITY`);
+
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`011${suffix}12`.slice(0, 11), "عميل المرتجعات");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201);
+  const addressId = addrRes.body.address.id as number;
+
+  // Raise auto-ban threshold so this customer can execute multiple failed-COD scenarios cleanly
+  await request(app)
+    .patch("/api/v1/admin/settings")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ autoBanFailedCodThreshold: 10 });
+
+  async function dispatchOrderToDoor() {
+    await request(app).delete("/api/v1/cart").set("Authorization", `Bearer ${cust.accessToken}`);
+    const addRes = await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    assert.equal(addRes.status, 200);
+
+    const co = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId });
+    assert.equal(co.status, 201);
+    const orderId = co.body.order.id as number;
+    const stopId = co.body.stops[0].id as number;
+
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/accept`)
+      .set("Authorization", `Bearer ${driver1Token}`);
+    const arr = await request(app)
+      .post(`/api/v1/driver/stops/${stopId}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arr.body.pickupCode });
+
+    return { orderId, stopId, stop: co.body.stops[0] as { id: number; driverPayStorePiasters: number } };
+  }
+
+  // Case 1 & 2 & 5 & 7: unpaid failed delivery -> return OTP verified
+  const unpaid = await dispatchOrderToDoor();
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-02-02T12:00:00+02:00") })
+    .where(eq(financialLedger.parentOrderId, unpaid.orderId));
+
+  // Snapshot W1 preview BEFORE returning the order (test #4 boundary invariance)
+  const previewW1Before = await request(app)
+    .get("/api/v1/admin/settlements/preview?from=2026-02-01&to=2026-02-08")
+    .set("Authorization", `Bearer ${adminToken}`);
+  assert.equal(previewW1Before.status, 200);
+
+  const failUnpaid = await request(app)
+    .post(`/api/v1/driver/orders/${unpaid.orderId}/fail-delivery`)
+    .set("Authorization", `Bearer ${driver1Token}`)
+    .send({
+      reason: "customer_refused",
+      deliveryFeePaidByCustomer: false,
+      note: "العميل رفض استلام الكيس",
+    });
+  assert.equal(failUnpaid.status, 200);
+  const unpaidReturnCode = failUnpaid.body.returnOtps[0].returnCode as string;
+
+  // Put debt entry in W1 so W1 stays cleanly ordered
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-02-02T13:00:00+02:00") })
+    .where(
+      and(
+        eq(financialLedger.parentOrderId, unpaid.orderId),
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_ADDED),
+      ),
+    );
+
+  // Stop has cancelReason = input.reason (not free-text note) and appears as returning
+  const [returningStop] = await db.select().from(orderStops).where(eq(orderStops.id, unpaid.stopId));
+  assert.equal(returningStop.cancelReason, "customer_refused");
+
+  const returningList = await request(app)
+    .get(`/api/v1/admin/returns?storeId=${bakeryStoreId}&status=returning&reason=customer_refused`)
+    .set("Authorization", `Bearer ${adminToken}`);
+  assert.equal(returningList.status, 200);
+  assert.ok(returningList.body.returns.some((r: { stopId: number }) => r.stopId === unpaid.stopId));
+
+  const verifyUnpaid = await request(app)
+    .post(`/api/v1/store/stops/${unpaid.stopId}/verify-return`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({ code: unpaidReturnCode });
+  assert.equal(verifyUnpaid.status, 200);
+  assert.equal(verifyUnpaid.body.updatedParent.status, "returned");
+
+  // Push returned ledger row into W2 to test cross-week boundary invariance (#4)
+  await db
+    .update(financialLedger)
+    .set({ createdAt: new Date("2026-02-10T10:00:00+02:00") })
+    .where(
+      and(
+        eq(financialLedger.orderStopId, unpaid.stopId),
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED),
+      ),
+    );
+
+  await t.test("1. Returned order has zero commission_accrued and zero commission_reversed_return + history row", async () => {
+    const rows = await db
+      .select()
+      .from(financialLedger)
+      .where(eq(financialLedger.parentOrderId, unpaid.orderId));
+    assert.equal(rows.filter((r) => r.entryType === LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED).length, 0);
+    assert.equal(
+      rows.filter((r) => r.entryType === LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN).length,
+      0,
+    );
+
+    const history = await db
+      .select()
+      .from(orderStatusHistory)
+      .where(
+        and(
+          eq(orderStatusHistory.parentOrderId, unpaid.orderId),
+          eq(orderStatusHistory.orderStopId, unpaid.stopId),
+          eq(orderStatusHistory.fromStatus, "returning"),
+          eq(orderStatusHistory.toStatus, "returned"),
+        ),
+      );
+    assert.equal(history.length, 1);
+  });
+
+  await t.test("2. verify-return writes exactly one STORE_PAYOUT_REVERSED with negative payout and settlement_id = NULL", async () => {
+    const reversals = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, unpaid.stopId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED),
+        ),
+      );
+    assert.equal(reversals.length, 1);
+    assert.equal(reversals[0].amountPiasters, -unpaid.stop.driverPayStorePiasters);
+    assert.equal(reversals[0].accountScope, "store");
+    assert.equal(reversals[0].settlementId, null);
+  });
+
+  await t.test("3 & 4. Settlement after return has zero commission/orders/sales and W1 preview is unchanged across week boundary", async () => {
+    const previewW1After = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-02-01&to=2026-02-08")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(previewW1After.status, 200);
+    assert.equal(previewW1After.body.preview.totalOrdersCount, previewW1Before.body.preview.totalOrdersCount);
+    assert.equal(previewW1After.body.preview.totalGrossSalesPiasters, previewW1Before.body.preview.totalGrossSalesPiasters);
+    assert.equal(
+      previewW1After.body.preview.totalPlatformCommissionPiasters,
+      previewW1Before.body.preview.totalPlatformCommissionPiasters,
+    );
+    assert.equal(previewW1After.body.preview.totalOrdersCount, 0);
+    assert.equal(previewW1After.body.preview.totalGrossSalesPiasters, 0);
+    assert.equal(previewW1After.body.preview.totalPlatformCommissionPiasters, 0);
+    assert.equal(previewW1After.body.preview.netDueToPlatformPiasters, 0);
+
+    const previewW2 = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-02-08&to=2026-02-15")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(previewW2.status, 200);
+    assert.equal(previewW2.body.preview.totalOrdersCount, 0);
+    assert.equal(previewW2.body.preview.totalPlatformCommissionPiasters, 0);
+    assert.equal(previewW2.body.preview.netDueToPlatformPiasters, 0);
+  });
+
+  await t.test("5. Net cash balance for returned stop (store_payout_cash + store_payout_reversed) equals zero", async () => {
+    const stopCashRows = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, unpaid.stopId),
+          inArray(financialLedger.entryType, [
+            LEDGER_ENTRY_TYPES.STORE_PAYOUT_CASH,
+            LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED,
+          ]),
+        ),
+      );
+    const net = stopCashRows.reduce((sum, r) => sum + r.amountPiasters, 0);
+    assert.equal(stopCashRows.length, 2);
+    assert.equal(net, 0);
+  });
+
+  await t.test("7. Calling verify-return twice returns 400 and does not write a duplicate row", async () => {
+    const secondVerify = await request(app)
+      .post(`/api/v1/store/stops/${unpaid.stopId}/verify-return`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: unpaidReturnCode });
+    assert.equal(secondVerify.status, 400);
+
+    const reversals = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, unpaid.stopId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED),
+        ),
+      );
+    assert.equal(reversals.length, 1);
+  });
+
+  await t.test("6. Paid failed delivery settles delivery_fee_accrued with zero orders; unpaid customer_debt_added stays unsettled", async () => {
+    const paidFail = await dispatchOrderToDoor();
+    const failPaid = await request(app)
+      .post(`/api/v1/driver/orders/${paidFail.orderId}/fail-delivery`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ reason: "customer_no_answer", deliveryFeePaidByCustomer: true });
+    assert.equal(failPaid.status, 200);
+    await request(app)
+      .post(`/api/v1/store/stops/${paidFail.stopId}/verify-return`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: failPaid.body.returnOtps[0].returnCode });
+
+    await db
+      .update(financialLedger)
+      .set({ createdAt: new Date("2026-02-10T15:00:00+02:00") })
+      .where(eq(financialLedger.parentOrderId, paidFail.orderId));
+
+    const closeW2 = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-02-08", to: "2026-02-15" });
+    assert.equal(closeW2.status, 201);
+    assert.equal(closeW2.body.settlement.totalOrdersCount, 0);
+    assert.equal(closeW2.body.settlement.totalPlatformCommissionPiasters, 0);
+    assert.equal(closeW2.body.settlement.totalShippingDeliveryFeePiasters, 1500);
+    assert.equal(closeW2.body.settlement.netDueToPlatformPiasters, 1500);
+
+    const [debtAddedRow] = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.parentOrderId, unpaid.orderId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_ADDED),
+        ),
+      );
+    assert.ok(debtAddedRow);
+    assert.equal(debtAddedRow.settlementId, null);
+  });
+
+  await t.test("9. Normal delivered order still emits one commission_accrued and one customer_collect_cash and counts once", async () => {
+    const normal = await dispatchOrderToDoor();
+    const del = await request(app)
+      .post(`/api/v1/driver/orders/${normal.orderId}/deliver`)
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(del.status, 200);
+
+    const rows = await db
+      .select()
+      .from(financialLedger)
+      .where(eq(financialLedger.parentOrderId, normal.orderId));
+    assert.equal(rows.filter((r) => r.entryType === LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED).length, 1);
+    assert.equal(rows.filter((r) => r.entryType === LEDGER_ENTRY_TYPES.CUSTOMER_COLLECT_CASH).length, 1);
+
+    await db
+      .update(financialLedger)
+      .set({ createdAt: new Date("2026-02-16T12:00:00+02:00") })
+      .where(eq(financialLedger.parentOrderId, normal.orderId));
+
+    const prevW3 = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-02-15&to=2026-02-22")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(prevW3.status, 200);
+    assert.equal(prevW3.body.preview.totalOrdersCount, 1);
+    assert.equal(prevW3.body.preview.totalGrossSalesPiasters, 1500);
+  });
+
+  await t.test("Admin/Store returns endpoints filter accurately and /store/stats keeps numeric returnedStops", async () => {
+    const adminReturns = await request(app)
+      .get(`/api/v1/admin/returns?storeId=${bakeryStoreId}&reason=customer_refused&status=returned`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(adminReturns.status, 200);
+    assert.ok(adminReturns.body.returns.length >= 1);
+    const item = adminReturns.body.returns.find((r: { stopId: number }) => r.stopId === unpaid.stopId);
+    assert.ok(item);
+    assert.equal(item.reason, "customer_refused");
+    assert.equal(item.status, "returned");
+    assert.equal(item.returnedAmountPiasters, unpaid.stop.driverPayStorePiasters);
+    assert.ok(item.returnedAt);
+    assert.equal(item.store.id, bakeryStoreId);
+    assert.ok(item.driver?.id);
+    assert.equal("refundAmountPiasters" in item, false);
+
+    const storeReturns = await request(app)
+      .get("/api/v1/store/returns?status=returned")
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(storeReturns.status, 200);
+    assert.ok(storeReturns.body.returns.every((r: { store: { id: number } }) => r.store.id === bakeryStoreId));
+
+    const stats = await request(app)
+      .get("/api/v1/store/stats")
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(stats.status, 200);
+    assert.equal(typeof stats.body.stats.returnedStops, "number");
+    assert.ok(stats.body.stats.returnedStops >= 2);
+  });
+
+  await t.test("8. Backfill script refuses non-empty weekly_settlements, dry-runs IDs, converts idempotently on empty DB", async () => {
+    // Non-empty weekly_settlements currently has W2 closed -> script must abort
+    await assert.rejects(() => backfillLegacyReturnLedger({ apply: true }), /weekly_settlements/);
+
+    // Reset weekly_settlements and insert a synthetic legacy commission_reversed_return row
+    await db.execute(sql`TRUNCATE TABLE weekly_settlements, financial_ledger RESTART IDENTITY`);
+    const legacyCreatedAt = new Date("2026-02-03T09:15:00.000Z");
+    const [legacyRow] = await db
+      .insert(financialLedger)
+      .values({
+        parentOrderId: unpaid.orderId,
+        orderStopId: unpaid.stopId,
+        storeId: bakeryStoreId,
+        driverId: null,
+        accountScope: "platform",
+        entryType: LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
+        amountPiasters: -150,
+        note: "Synthetic legacy row",
+        createdAt: legacyCreatedAt,
+      })
+      .returning();
+
+    const dryRun = await backfillLegacyReturnLedger({ apply: false });
+    assert.equal(dryRun.mode, "dry_run");
+    assert.deepEqual(dryRun.legacyRowIds, [legacyRow.id]);
+    assert.equal(dryRun.insertedIds.length, 0);
+    assert.equal(dryRun.deletedIds.length, 0);
+
+    const apply1 = await backfillLegacyReturnLedger({ apply: true });
+    assert.equal(apply1.mode, "apply");
+    assert.deepEqual(apply1.legacyRowIds, [legacyRow.id]);
+    assert.equal(apply1.insertedIds.length, 1);
+    assert.deepEqual(apply1.deletedIds, [legacyRow.id]);
+
+    const afterApply1 = await db.select().from(financialLedger);
+    assert.equal(afterApply1.length, 1);
+    assert.equal(afterApply1[0].entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED);
+    assert.equal(afterApply1[0].amountPiasters, -unpaid.stop.driverPayStorePiasters);
+    assert.equal(afterApply1[0].accountScope, "store");
+    assert.equal(afterApply1[0].settlementId, null);
+    assert.equal(afterApply1[0].createdAt.toISOString(), legacyCreatedAt.toISOString());
+
+    // Second run is a no-op (idempotent)
+    const apply2 = await backfillLegacyReturnLedger({ apply: true });
+    assert.deepEqual(apply2.legacyRowIds, []);
+    assert.deepEqual(apply2.insertedIds, []);
+    assert.deepEqual(apply2.deletedIds, []);
+
+    const afterApply2 = await db.select().from(financialLedger);
+    assert.equal(afterApply2.length, 1);
+  });
+
+  // Restore default threshold
+  await request(app)
+    .patch("/api/v1/admin/settings")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ autoBanFailedCodThreshold: 2 });
 });

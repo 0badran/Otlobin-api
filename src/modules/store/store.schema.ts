@@ -1,7 +1,14 @@
 import { z } from "zod";
-import { DISCOUNT_TYPES, MANUAL_STORE_OVERRIDES, UNIT_TYPES } from "../../config/constants.ts";
+import {
+  DELIVERY_FAILURE_REASONS,
+  DISCOUNT_TYPES,
+  MANUAL_STORE_OVERRIDES,
+  STOP_STATUSES,
+  UNIT_TYPES,
+} from "../../config/constants.ts";
 import { forbidden } from "../../utils/errors.ts";
 import {
+  cairoDateSchema,
   egyptPhoneSchema,
   idParamSchema,
   passwordSchema,
@@ -102,3 +109,24 @@ export const shortageBody = z.object({
 export const reasonBody = z.object({
   reason: z.string().trim().min(2).max(500).optional(),
 });
+
+export const storeReturnsQuerySchema = z
+  .object({
+    from: cairoDateSchema.optional(),
+    to: cairoDateSchema.optional(),
+    driverId: z.coerce.number().int().positive().optional(),
+    reason: z
+      .enum([
+        DELIVERY_FAILURE_REASONS.CUSTOMER_REFUSED,
+        DELIVERY_FAILURE_REASONS.CUSTOMER_NO_ANSWER,
+        DELIVERY_FAILURE_REASONS.DRIVER_ISSUE,
+        DELIVERY_FAILURE_REASONS.STORE_ISSUE,
+        DELIVERY_FAILURE_REASONS.OTHER,
+      ])
+      .optional(),
+    status: z.enum([STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]).optional(),
+  })
+  .refine(
+    (data) => !data.from || !data.to || data.from.getTime() < data.to.getTime(),
+    { message: "'from' must be strictly before 'to'", path: ["to"] },
+  );

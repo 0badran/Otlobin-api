@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { ORDER_ISSUE_STATUSES, UNIT_TYPES, VEHICLE_TYPES } from "../../config/constants.ts";
+import {
+  DELIVERY_FAILURE_REASONS,
+  ORDER_ISSUE_STATUSES,
+  STOP_STATUSES,
+  UNIT_TYPES,
+  VEHICLE_TYPES,
+} from "../../config/constants.ts";
 import {
   cairoDateSchema,
   egyptPhoneSchema,
@@ -155,3 +161,25 @@ export const banCustomerBody = z.object({
 });
 
 export const codBlockBody = z.object({ isCodBlocked: z.boolean() });
+
+export const returnsQuerySchema = z
+  .object({
+    from: cairoDateSchema.optional(),
+    to: cairoDateSchema.optional(),
+    storeId: z.coerce.number().int().positive().optional(),
+    driverId: z.coerce.number().int().positive().optional(),
+    reason: z
+      .enum([
+        DELIVERY_FAILURE_REASONS.CUSTOMER_REFUSED,
+        DELIVERY_FAILURE_REASONS.CUSTOMER_NO_ANSWER,
+        DELIVERY_FAILURE_REASONS.DRIVER_ISSUE,
+        DELIVERY_FAILURE_REASONS.STORE_ISSUE,
+        DELIVERY_FAILURE_REASONS.OTHER,
+      ])
+      .optional(),
+    status: z.enum([STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]).optional(),
+  })
+  .refine(
+    (data) => !data.from || !data.to || data.from.getTime() < data.to.getTime(),
+    { message: "'from' must be strictly before 'to'", path: ["to"] },
+  );
