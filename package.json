@@ -11,7 +11,7 @@
     "start": "node --env-file=.env src/server.ts",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "drizzle-kit migrate && echo \"\"",
     "db:seed": "node --env-file=.env src/db/seed.ts",
     "db:delete-legacy-drivers": "node --env-file=.env src/db/delete-legacy-drivers.ts",
     "test": "NODE_ENV=test UPLOAD_DIR=/tmp/otlob-in-test-uploads node --env-file=.env --test tests/**/*.test.ts"
@@ -36,7 +36,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
@@ -46,6 +45,6 @@
     "@types/swagger-ui-express": "^4.1.8",
     "drizzle-kit": "^0.31.11",
     "supertest": "^7.3.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
