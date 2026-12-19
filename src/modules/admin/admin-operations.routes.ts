@@ -25,6 +25,7 @@ import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
 import { emitAndPushToUser, notifyDriverAssigned } from "../../services/notification.service.ts";
+import { listStoreReliability } from "../../services/store-reliability.service.ts";
 import { orderAreaLabel } from "../../utils/order-area.ts";
 import {
   listReturnedStops,
@@ -52,6 +53,7 @@ import {
   rejectClaimBody,
   returnsQuerySchema,
   settlementRangeQuery,
+  storeReliabilityQuery,
   updateIssueBody,
   updateStoreAdminBody,
 } from "./admin.schema.ts";
@@ -387,6 +389,21 @@ adminOperationsRouter.post(
     // Same brief the company assignment sends, so the replacement driver has the stops and amounts.
     await notifyDriverAssigned(orderId, newDriverId);
     res.json({ order: updated });
+  },
+);
+
+/**
+ * How each store has behaved over a window, worst first: what it was sent, what it lost, what it
+ * accepted and then came up short on, and the ratio between them. The same numbers the weekly
+ * reliability pass uses, so the admin can look without waiting for a notification.
+ */
+adminOperationsRouter.get(
+  "/stores/reliability",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ query: storeReliabilityQuery }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof storeReliabilityQuery>;
+    res.json(await listStoreReliability({ days: query.days, limit: query.limit }));
   },
 );
 

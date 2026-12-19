@@ -19,6 +19,11 @@ import {
 
 export const adminIdParam = idParamSchema();
 
+export const storeReliabilityQuery = z.object({
+  days: z.coerce.number().int().min(1).max(90).default(7),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 export const settingsPatchBody = z.object({
   minOrderEnabled: z.boolean().optional(),
   minOrderAmountPiasters: z.number().int().positive().nullable().optional(),

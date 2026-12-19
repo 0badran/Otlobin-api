@@ -226,6 +226,7 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/admin/commission/claims/{id}", "Admin", "One claim with the ledger rows it covers", true);
   addEndpoint("patch", "/api/v1/admin/commission/claims/{id}/accept", "Admin", "Accept a claim: the money arrived, the rows settle", true);
   addEndpoint("patch", "/api/v1/admin/commission/claims/{id}/reject", "Admin", "Reject a claim with a reason; the amount stays outstanding", true, rejectClaimBody);
+  addEndpoint("get", "/api/v1/admin/stores/reliability", "Admin", "Per store over a window: stops received, refused or timed out, accepted-then-short, and the ratio, worst first", true);
   addEndpoint("get", "/api/v1/admin/commission/overview", "Admin", "Per company: outstanding commission, its age, pending claims, accepted total", true);
   addEndpoint("get", "/api/v1/admin/issues", "Admin", "List customer order issues", true);
   addEndpoint("get", "/api/v1/admin/returns", "Admin", "List returning and returned stops with filters", true);

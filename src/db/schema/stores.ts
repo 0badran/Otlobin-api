@@ -43,6 +43,11 @@ export const stores = pgTable("stores", {
   emergencyCancelCount: integer("emergency_cancel_count").notNull().default(0),
   ratingAvg: doublePrecision("rating_avg").notNull().default(0),
   ratingCount: integer("rating_count").notNull().default(0),
+  /**
+   * When the admin was last told this store is unreliable. The weekly pass reads it to keep one
+   * notification per store per week, so the same shop cannot raise the same alarm every day.
+   */
+  reliabilityNotifiedAt: timestamp("reliability_notified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

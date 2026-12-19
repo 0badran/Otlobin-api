@@ -3,6 +3,7 @@ import { createApp } from "./app.ts";
 import { env } from "./config/env.ts";
 import { pool } from "./db/index.ts";
 import { startSlaEscalationPoller, stopSlaEscalationPoller } from "./jobs/sla-escalation.job.ts";
+import { startStoreReliabilityJob, stopStoreReliabilityJob } from "./jobs/store-reliability.job.ts";
 import { initSocketServer } from "./realtime/socket.ts";
 import { logger } from "./services/notification.service.ts";
 import { verifyAccessToken } from "./services/token.service.ts";
@@ -12,6 +13,7 @@ const httpServer = http.createServer(app);
 
 initSocketServer(httpServer, verifyAccessToken);
 startSlaEscalationPoller(15_000);
+startStoreReliabilityJob();
 
 httpServer.listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, "Otlob In API listening");
@@ -20,6 +22,7 @@ httpServer.listen(env.PORT, () => {
 async function shutdown(signal: string) {
   logger.info({ signal }, "Shutting down gracefully");
   stopSlaEscalationPoller();
+  stopStoreReliabilityJob();
   httpServer.close(async () => {
     await pool.end();
     process.exit(0);

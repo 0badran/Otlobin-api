@@ -1,0 +1,1 @@
+ALTER TABLE "stores" ADD COLUMN "reliability_notified_at" timestamp with time zone;

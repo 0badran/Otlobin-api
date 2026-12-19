@@ -36,6 +36,7 @@ import { errorHandler } from "../../src/middlewares/error.middleware.ts";
 import { seedDatabase } from "../../src/db/seed.ts";
 import { claimDriverPickupNudges } from "../../src/jobs/driver-pickup-nudge.job.ts";
 import { processPendingSlaEscalations } from "../../src/jobs/sla-escalation.job.ts";
+import { processStoreReliability } from "../../src/jobs/store-reliability.job.ts";
 import { getTestOtpForPhone } from "../../src/services/notification.service.ts";
 import { hashOtp } from "../../src/services/otp.service.ts";
 
@@ -1338,6 +1339,216 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     const accepted = await accept(replacement.id, samePrice.token);
     assert.equal(accepted.body.order.status, "ready_for_driver");
     await restoreCatalogue();
+  });
+});
+
+test("Store reliability: refusals and missed windows over a week, one admin notice per store", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const phone = (prefix: string, n: number) => `${prefix}${base}${n}`.slice(0, 11);
+
+  const category = await request(app)
+    .post("/api/v1/admin/categories")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      slug: `reliab-${base}`,
+      nameAr: "اختبار الاعتمادية",
+      nameEn: "Reliability test",
+      defaultCommissionBps: 1000,
+      allowMultiStop: true,
+      sortOrder: 91,
+      isActive: true,
+    });
+  assert.equal(category.status, 201, JSON.stringify(category.body));
+  const categoryId = category.body.category.id as number;
+
+  let seq = 0;
+  const makeStore = async (name: string) => {
+    seq += 1;
+    const created = await request(app)
+      .post("/api/v1/admin/stores")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        categoryId,
+        name,
+        phone: phone("010", seq),
+        addressText: "نبروه",
+        lat: 31.19,
+        lng: 31.3,
+        ownerName: `صاحب ${name}`,
+        ownerPhone: phone("011", seq),
+        ownerPassword: "Password@123",
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body.store.id as number;
+  };
+
+  const badStoreId = await makeStore("متجر متعثر");
+  const busyStoreId = await makeStore("متجر كبير");
+  const shortStoreId = await makeStore("متجر ناقص");
+
+  const [zone] = await db.select().from(deliveryZones).limit(1);
+  const [area] = await db.select().from(deliveryAreas).limit(1);
+  const [someCustomer] = await db.select().from(users).where(eq(users.role, "customer")).limit(1);
+
+  /**
+   * The history the pass reads: real stops with their reason codes, written straight in so the window
+   * and the counts can be exact. Every stop here is a week old at most, which is what the pass looks at.
+   */
+  const seedHistory = async (
+    storeId: number,
+    counts: { lost?: number; short?: number; fine?: number },
+    createdAt = new Date(Date.now() - 60 * 60 * 1000),
+  ) => {
+    const rows: Array<{ code: string | null; status: string }> = [
+      ...Array.from({ length: counts.lost ?? 0 }, () => ({
+        code: "store_rejected",
+        status: "rejected",
+      })),
+      ...Array.from({ length: counts.short ?? 0 }, () => ({ code: "store_short", status: "rejected" })),
+      ...Array.from({ length: counts.fine ?? 0 }, () => ({ code: null, status: "accepted" })),
+    ];
+
+    for (const row of rows) {
+      const [order] = await db
+        .insert(parentOrders)
+        .values({
+          orderNumber: `HIST-${storeId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          customerId: someCustomer.id,
+          deliveryZoneId: zone.id,
+          deliveryAreaId: area.id,
+          addressSnapshot: {
+            areaId: area.id,
+            areaNameAr: area.nameAr,
+            zoneId: zone.id,
+            zoneNameAr: zone.nameAr,
+            label: "البيت",
+            street: "شارع الجيش",
+            lat: 31.189,
+            lng: 31.301,
+          },
+          status: PARENT_ORDER_STATUSES.CANCELLED,
+          stopsCount: 1,
+          originalSubtotalPiasters: 1000,
+          subtotalPiasters: 0,
+          baseDeliveryFeePiasters: 1500,
+          extraStopsFeePiasters: 0,
+          totalCustomerDuePiasters: 0,
+          totalDriverPayStoresPiasters: 0,
+          totalPlatformCommissionPiasters: 0,
+        })
+        .returning();
+
+      await db.insert(orderStops).values({
+        parentOrderId: order.id,
+        storeId,
+        stopCode: `HIST-${order.id}`,
+        sequenceOrder: 1,
+        status: row.status,
+        originalSubtotalPiasters: 1000,
+        subtotalPiasters: row.status === "accepted" ? 1000 : 0,
+        commissionPiasters: 0,
+        driverPayStorePiasters: 0,
+        slaDeadlineAt: createdAt,
+        cancelReasonCode: row.code,
+        createdAt,
+      });
+    }
+  };
+
+  await t.test("two refusals out of ten are not a pattern", async () => {
+    await seedHistory(badStoreId, { lost: 2, fine: 8 });
+    const pass = await processStoreReliability();
+    assert.equal(
+      pass.notified.some((row) => row.storeId === badStoreId),
+      false,
+    );
+  });
+
+  await t.test("four out of twelve is, and the admin hears it once", async () => {
+    await seedHistory(badStoreId, { lost: 2 });
+    const pass = await processStoreReliability();
+    const mine = pass.notified.find((row) => row.storeId === badStoreId);
+    assert.ok(mine, "the store is bad enough to report");
+    assert.equal(mine.lostStops, 4);
+    assert.equal(mine.receivedStops, 12);
+    assert.equal(mine.lostRatioPercent, 33.3);
+
+    const again = await processStoreReliability();
+    assert.equal(
+      again.notified.some((row) => row.storeId === badStoreId),
+      false,
+      "the same store is not reported again the next day",
+    );
+  });
+
+  await t.test("the week passes and the same store can be reported again", async () => {
+    await db
+      .update(stores)
+      .set({
+        reliabilityNotifiedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000),
+      })
+      .where(eq(stores.id, badStoreId));
+    const pass = await processStoreReliability();
+    assert.ok(pass.notified.some((row) => row.storeId === badStoreId));
+  });
+
+  await t.test("three losses out of thirty is a big store having a bad day", async () => {
+    await seedHistory(busyStoreId, { lost: 3, fine: 27 });
+    const pass = await processStoreReliability();
+    assert.equal(
+      pass.notified.some((row) => row.storeId === busyStoreId),
+      false,
+      "three in thirty is ten percent, under the line",
+    );
+  });
+
+  await t.test("a store that accepts and then comes up short is counted, but not against it", async () => {
+    await seedHistory(shortStoreId, { short: 5, fine: 5 });
+    const pass = await processStoreReliability();
+    assert.equal(
+      pass.notified.some((row) => row.storeId === shortStoreId),
+      false,
+    );
+
+    const list = await request(app)
+      .get("/api/v1/admin/stores/reliability?days=7")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const row = list.body.stores.find(
+      (store: { storeId: number }) => store.storeId === shortStoreId,
+    );
+    assert.ok(row);
+    assert.equal(row.shortStops, 5);
+    assert.equal(row.lostStops, 0);
+    assert.equal(row.lostRatioPercent, 0);
+    assert.equal(row.flagged, false);
+  });
+
+  await t.test("the admin list is worst first and shows the numbers behind the notice", async () => {
+    const list = await request(app)
+      .get("/api/v1/admin/stores/reliability?days=7&limit=50")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.equal(list.body.days, 7);
+    assert.equal(list.body.minLostStops, 3);
+    assert.equal(list.body.minRatioPercent, 15);
+
+    const mine = list.body.stores.find(
+      (store: { storeId: number }) => store.storeId === badStoreId,
+    );
+    assert.ok(mine);
+    assert.equal(mine.lostStops, 4);
+    assert.equal(mine.receivedStops, 12);
+    assert.equal(mine.flagged, true);
+
+    const ratios = list.body.stores.map((store: { lostRatioPercent: number }) => store.lostRatioPercent);
+    assert.deepEqual(ratios, [...ratios].sort((a: number, b: number) => b - a));
+
+    const customerToken = await loginCustomer(phone("015", 9), "عميل الاعتمادية");
+    const denied = await request(app)
+      .get("/api/v1/admin/stores/reliability")
+      .set("Authorization", `Bearer ${customerToken.accessToken}`);
+    assert.equal(denied.status, 403);
   });
 });
 
