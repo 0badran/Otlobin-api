@@ -6,7 +6,11 @@ import { GOODS_TAKEN_STOP_STATUSES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import { orderStops, parentOrders, stores, users } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { emitAndPushToStore, emitAndPushToUser } from "../../services/notification.service.ts";
+import {
+  emitAndPushToStore,
+  emitAndPushToUser,
+  notifyDriverAssigned,
+} from "../../services/notification.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import {
@@ -34,6 +38,7 @@ import {
   listAvailableOrders,
   listCompanyDrivers,
   listCompanyOrders,
+  reassignCompanyOrderDriver,
   updateCompanyAddress,
   updateCompanyDriver,
 } from "./shipping-company.service.ts";
@@ -162,6 +167,30 @@ shippingCompanyRoutes.patch(
   },
 );
 
+shippingCompanyRoutes.patch(
+  "/orders/:id/reassign-driver",
+  validate({ params: companyIdParam, body: assignDriverBody }),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof assignDriverBody>;
+    const result = await reassignCompanyOrderDriver(
+      req.user!.id,
+      req.user!.id,
+      Number(req.params.id),
+      body.driverId,
+    );
+    res.json({
+      order: {
+        id: result.order.id,
+        orderNumber: result.order.orderNumber,
+        status: result.order.status,
+        driverId: body.driverId,
+        driverName: result.driverName,
+        previousDriverId: result.previousDriverId,
+      },
+    });
+  },
+);
+
 shippingCompanyRoutes.get(
   "/orders/available",
   validate({ query: availableOrdersQuerySchema }),
@@ -249,16 +278,8 @@ shippingCompanyRoutes.post(
       });
     }
 
-    await emitAndPushToUser(
-      body.driverId,
-      "driver:assigned_order",
-      { parentOrderId: result.order.id, orderNumber: result.orderNumber },
-      {
-        title: "Otlob In - طلب جديد",
-        body: `تم تعيينك على الطلب ${result.orderNumber}`,
-        highPrioritySound: true,
-      },
-    );
+    // The driver's only entry point: the full brief, stops and amounts included.
+    await notifyDriverAssigned(result.order.id, body.driverId);
 
     await emitAndPushToUser(result.customerId, "order:driver_assigned", {
       parentOrderId: result.order.id,

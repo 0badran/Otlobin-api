@@ -18,7 +18,7 @@ export interface SocketAuthPayload {
 export type VerifyAccessTokenFn = (token: string) => Promise<SocketAuthPayload>;
 
 /**
- * Initializes Socket.io rooms per user, store, driver pool, and admin alerts.
+ * Initializes Socket.io rooms per user, store, shipping company and admin alerts.
  */
 export function initSocketServer(
   httpServer: HttpServer,
@@ -65,7 +65,6 @@ export function initSocketServer(
     await socket.join(`user:${userId}`);
 
     if (role === USER_ROLES.DRIVER) {
-      await socket.join("drivers:available");
     }
 
     if (role === USER_ROLES.ADMIN || role === USER_ROLES.SHIPPING_COMPANY) {

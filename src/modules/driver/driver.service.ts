@@ -32,57 +32,6 @@ import { getOrderDeliveryFeeTotal } from "../../services/pricing.service.ts";
 import { decryptStopOtp, encryptStopOtp } from "../../services/token.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 
-export async function acceptReadyOrder(driverId: number, parentOrderId: number) {
-  const accepted = await db.transaction(async (tx) => {
-    const [order] = await tx
-      .select()
-      .from(parentOrders)
-      .where(eq(parentOrders.id, parentOrderId))
-      .for("update");
-    if (!order) throw notFound("Order not found");
-    if (order.status !== PARENT_ORDER_STATUSES.READY_FOR_DRIVER || order.driverId !== null) {
-      throw conflict("Order has already been accepted by another driver", "ORDER_ALREADY_ASSIGNED");
-    }
-
-    const now = new Date();
-    const [updated] = await tx
-      .update(parentOrders)
-      .set({ driverId, status: PARENT_ORDER_STATUSES.DRIVER_ASSIGNED, updatedAt: now })
-      .where(eq(parentOrders.id, parentOrderId))
-      .returning();
-
-    await tx.insert(orderStatusHistory).values({
-      parentOrderId,
-      actorUserId: driverId,
-      actorRole: USER_ROLES.DRIVER,
-      fromStatus: order.status,
-      toStatus: PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
-      note: "Driver accepted order",
-    });
-
-    const stops = await tx
-      .select()
-      .from(orderStops)
-      .where(and(eq(orderStops.parentOrderId, parentOrderId), eq(orderStops.status, STOP_STATUSES.ACCEPTED)));
-
-    return { order: updated, stops };
-  });
-
-  for (const s of accepted.stops) {
-    await emitAndPushToStore(s.storeId, "store:driver_assigned", {
-      parentOrderId,
-      stopId: s.id,
-      driverId,
-    });
-  }
-  await emitAndPushToUser(accepted.order.customerId, "order:driver_assigned", {
-    parentOrderId,
-    driverId,
-  });
-
-  return accepted.order;
-}
-
 export async function arriveAtStop(driverId: number, stopId: number, lat: number, lng: number) {
   const result = await db.transaction(async (tx) => {
     const settings = await getPlatformSettingsRow(tx);

@@ -5,8 +5,16 @@ import pino from "pino";
 import { env } from "../config/env.ts";
 import { BRAND_NAME, PARENT_ORDER_STATUSES, USER_ROLES } from "../config/constants.ts";
 import { db } from "../db/index.ts";
-import { deviceTokens, storeUsers, users } from "../db/schema/index.ts";
+import {
+  deviceTokens,
+  orderStops,
+  parentOrders,
+  stores,
+  storeUsers,
+  users,
+} from "../db/schema/index.ts";
 import { getSocketIO } from "../realtime/socket.ts";
+import { isStopDropped } from "./order-lifecycle.service.ts";
 import { orderAreaLabel } from "../utils/order-area.ts";
 import type { AddressSnapshot } from "../db/schema/orders.ts";
 
@@ -193,11 +201,133 @@ export async function emitAndPushToAdmins(
   }
 }
 
-export function emitToDrivers(event: string, payload: Record<string, unknown>): void {
-  const io = getSocketIO();
-  if (io) {
-    io.to("drivers:available").emit(event, payload);
+/**
+ * Announces a newly available order to every active shipping company.
+ * Socket for dashboards that are open, FCM for the ones that are not. Call this wherever an
+ * order reaches ready_for_driver so a new call site cannot forget the company side.
+ */
+export interface DriverAssignmentStopBrief {
+  stopId: number;
+  stopCode: string;
+  storeName: string;
+  storeAddress: string;
+  storePhone: string;
+  storePayPiasters: number;
+}
+
+export interface DriverAssignmentBrief {
+  parentOrderId: number;
+  orderNumber: string;
+  areaNameAr: string;
+  storesCount: number;
+  stops: DriverAssignmentStopBrief[];
+  totalStorePayPiasters: number;
+  totalCustomerDuePiasters: number;
+}
+
+/**
+ * The driver's assignment brief: what he has to go and collect, from where, for how much. This is
+ * the only thing that tells a driver he has work, since he no longer sees a pool of orders, so it
+ * carries the stops themselves rather than an id he would have to come back for.
+ */
+export function buildDriverAssignmentAnnouncement(brief: DriverAssignmentBrief) {
+  return {
+    payload: brief,
+    title: "Otlob In - طلب جديد",
+    body: `طلب ${brief.orderNumber} - ${brief.storesCount} محل - ${brief.totalStorePayPiasters / 100} ج.م للمحلات`,
+  };
+}
+
+export async function loadDriverAssignmentBrief(
+  parentOrderId: number,
+): Promise<DriverAssignmentBrief | null> {
+  const [order] = await db
+    .select()
+    .from(parentOrders)
+    .where(eq(parentOrders.id, parentOrderId));
+  if (!order) {
+    return null;
   }
+
+  const rows = await db
+    .select({
+      stopId: orderStops.id,
+      stopCode: orderStops.stopCode,
+      status: orderStops.status,
+      storeName: stores.name,
+      storeAddress: stores.addressText,
+      storePhone: stores.phone,
+      storePayPiasters: orderStops.driverPayStorePiasters,
+    })
+    .from(orderStops)
+    .innerJoin(stores, eq(orderStops.storeId, stores.id))
+    .where(eq(orderStops.parentOrderId, parentOrderId))
+    .orderBy(orderStops.sequenceOrder);
+
+  const stops = rows
+    .filter((row) => !isStopDropped(row.status))
+    .map(({ status: _status, ...stop }) => stop);
+
+  return {
+    parentOrderId: order.id,
+    orderNumber: order.orderNumber,
+    areaNameAr: orderAreaLabel(order.addressSnapshot),
+    storesCount: stops.length,
+    stops,
+    totalStorePayPiasters: order.totalDriverPayStoresPiasters,
+    totalCustomerDuePiasters: order.totalCustomerDuePiasters,
+  };
+}
+
+/** Tells one driver he has been given this order, with the full brief on his phone. */
+export async function notifyDriverAssigned(parentOrderId: number, driverId: number): Promise<void> {
+  const brief = await loadDriverAssignmentBrief(parentOrderId);
+  if (!brief) {
+    return;
+  }
+  const { payload, title, body } = buildDriverAssignmentAnnouncement(brief);
+  await emitAndPushToUser(
+    driverId,
+    "driver:assigned_order",
+    payload as unknown as Record<string, unknown>,
+    {
+    title,
+    body,
+    highPrioritySound: true,
+  });
+}
+
+/**
+ * Tells the shipping company that the driver it assigned has still not collected anything from the
+ * stores. It names the driver and the order, and nothing else happens: no order state moves, no one
+ * else is told, and the driver keeps the order. It is a nudge to the company that owns him.
+ */
+export async function notifyCompanyDriverNoPickup(input: {
+  companyUserId: number;
+  parentOrderId: number;
+  orderNumber: string;
+  driverId: number;
+  driverName: string;
+  assignedAt: Date;
+  minutesWaited: number;
+}): Promise<void> {
+  await emitAndPushToUser(
+    input.companyUserId,
+    "company:driver_no_pickup",
+    {
+      parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
+      driverId: input.driverId,
+      driverName: input.driverName,
+      assignedAt: input.assignedAt,
+      minutesWaited: input.minutesWaited,
+    },
+    {
+      title: "Otlob In - السائق لم يستلم بعد",
+      body: `السائق ${input.driverName} لم يستلم أي شيء من المحلات بعد (طلب ${input.orderNumber})`,
+      highPrioritySound: true,
+    },
+  );
 }
 
 export async function notifyStoreNewStop(
@@ -218,18 +348,6 @@ export async function notifyStoreNewStop(
   });
 }
 
-export function notifyDriversOrderReady(order: { id: number; orderNumber: string }): void {
-  emitToDrivers("order:ready", {
-    parentOrderId: order.id,
-    orderNumber: order.orderNumber,
-  });
-}
-
-/**
- * Announces a newly available order to every active shipping company, plus the driver pool.
- * Socket for dashboards that are open, FCM for the ones that are not. Call this wherever an
- * order reaches ready_for_driver so a new call site cannot forget the company side.
- */
 /**
  * The pre-acceptance announcement for a shipping company: where the order goes, what it is worth
  * and how many stops it has. No order number, no store, no fee breakdown; the phone shows exactly
@@ -264,8 +382,6 @@ export async function notifyOrderAvailableForDispatch(order: {
   totalDriverPayStoresPiasters: number;
   addressSnapshot: AddressSnapshot | null;
 }): Promise<void> {
-  notifyDriversOrderReady(order);
-
   // Before a company takes an order it is told only where the order goes, what it will pay the
   // stores and how many stops it has. Store names, addresses and phones stay hidden until it
   // assigns a driver.

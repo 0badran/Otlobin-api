@@ -24,7 +24,7 @@ import {
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
-import { emitAndPushToUser } from "../../services/notification.service.ts";
+import { emitAndPushToUser, notifyDriverAssigned } from "../../services/notification.service.ts";
 import { orderAreaLabel } from "../../utils/order-area.ts";
 import {
   listReturnedStops,
@@ -339,6 +339,8 @@ adminOperationsRouter.post(
     const updated = await db.transaction(async (tx) => {
       const [order] = await tx.select().from(parentOrders).where(eq(parentOrders.id, orderId)).for("update");
       if (!order) throw notFound("Order not found");
+      // The admin repairs a broken assignment, he does not dispatch: a ready order with no driver
+      // is the company's to take, not his to give away.
       const stops = await tx
         .select({ id: orderStops.id, status: orderStops.status })
         .from(orderStops)
@@ -357,10 +359,9 @@ adminOperationsRouter.post(
 
       if (
         ![
-          PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
           PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
           PARENT_ORDER_STATUSES.IN_PICKUP,
-        ].includes(order.status as typeof PARENT_ORDER_STATUSES.READY_FOR_DRIVER)
+        ].includes(order.status as typeof PARENT_ORDER_STATUSES.DRIVER_ASSIGNED)
       ) {
         throw badRequest("Driver cannot be reassigned in this order stage", "INVALID_ORDER_STATE");
       }
@@ -368,22 +369,23 @@ adminOperationsRouter.post(
       const stopIds = stops.map((s) => s.id);
       await revokePendingStopPickupOtps(tx, stopIds, { onlyUnverified: true });
 
+      const now = new Date();
       const [next] = await tx
         .update(parentOrders)
+        // The repaired assignment starts the no-pickup clock again for the new driver.
         .set({
           driverId: newDriverId,
-          status:
-            order.status === PARENT_ORDER_STATUSES.READY_FOR_DRIVER
-              ? PARENT_ORDER_STATUSES.DRIVER_ASSIGNED
-              : order.status,
-          updatedAt: new Date(),
+          driverAssignedAt: now,
+          driverNoPickupNotifiedAt: null,
+          updatedAt: now,
         })
         .where(eq(parentOrders.id, orderId))
         .returning();
       return next;
     });
 
-    await emitAndPushToUser(newDriverId, "driver:assigned_order", { parentOrderId: orderId });
+    // Same brief the company assignment sends, so the replacement driver has the stops and amounts.
+    await notifyDriverAssigned(orderId, newDriverId);
     res.json({ order: updated });
   },
 );

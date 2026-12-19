@@ -20,6 +20,7 @@ import {
   notifyOrderAvailableForDispatch,
 } from "../services/notification.service.ts";
 import { syncParentOrderTotalsAndState } from "../services/order-lifecycle.service.ts";
+import { processDriverPickupNudges } from "./driver-pickup-nudge.job.ts";
 
 async function claimPendingStoreReminders(stage: "1m" | "3m", cutoff: Date, now: Date) {
   const reminderCol =
@@ -55,14 +56,16 @@ async function claimPendingStoreReminders(stage: "1m" | "3m", cutoff: Date, now:
 
 /**
  * PostgreSQL-backed SLA Poller using FOR UPDATE SKIP LOCKED.
- * Operates independently on order_stops (1m reminder, 3m reminder+admin alert, 5m timeout)
- * and on parent_orders customer 5-minute decision window (smart Auto-Proceed vs Auto-Cancel).
+ * Operates independently on order_stops (1m reminder, 3m reminder+admin alert, 5m timeout),
+ * on parent_orders customer 5-minute decision window (smart Auto-Proceed vs Auto-Cancel), and on
+ * the driver who has been given an order but collected nothing yet (company nudge only).
  */
 export async function processPendingSlaEscalations(now: Date = new Date()): Promise<{
   reminders1m: number;
   reminders3m: number;
   timedOutStops: number;
   resolvedCustomerOrders: number;
+  driverPickupNudges: number;
 }> {
   let reminders1m = 0;
   let reminders3m = 0;
@@ -301,7 +304,10 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
     }
   }
 
-  return { reminders1m, reminders3m, timedOutStops, resolvedCustomerOrders };
+  // 5. Driver assigned but nothing collected: the company is nudged, and only the company.
+  const driverPickupNudges = await processDriverPickupNudges(now);
+
+  return { reminders1m, reminders3m, timedOutStops, resolvedCustomerOrders, driverPickupNudges };
 }
 
 let intervalHandle: NodeJS.Timeout | null = null;

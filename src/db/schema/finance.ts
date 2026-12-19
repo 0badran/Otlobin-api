@@ -26,6 +26,8 @@ export const platformSettings = pgTable("platform_settings", {
   fallbackCommissionBps: integer("fallback_commission_bps").notNull().default(1000),
   storeSlaMinutes: integer("store_sla_minutes").notNull().default(5),
   customerDecisionMinutes: integer("customer_decision_minutes").notNull().default(5),
+  /** Minutes after a driver is given an order before his company is told he has collected nothing. */
+  driverPickupNudgeMinutes: integer("driver_pickup_nudge_minutes").notNull().default(20),
   autoProceedMinRatioPercent: integer("auto_proceed_min_ratio_percent").notNull().default(70),
   requireManualConfirmOnStoreDrop: boolean("require_manual_confirm_on_store_drop")
     .notNull()

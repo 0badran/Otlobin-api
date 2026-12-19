@@ -35,6 +35,17 @@ export const parentOrders = pgTable("parent_orders", {
     .notNull()
     .references(() => users.id, { onDelete: "restrict" }),
   driverId: integer("driver_id").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * When the driver holding this order was given it. The no-pickup nudge counts from here, not from
+   * the order's creation: an order can sit unclaimed for a while before a company takes it, and
+   * that wait is not the driver's.
+   */
+  driverAssignedAt: timestamp("driver_assigned_at", { withTimezone: true }),
+  /**
+   * When the company was told that its driver still has not collected anything. The stamp is what
+   * makes the nudge fire once per assignment; a reassignment clears it.
+   */
+  driverNoPickupNotifiedAt: timestamp("driver_no_pickup_notified_at", { withTimezone: true }),
   deliveryZoneId: integer("delivery_zone_id")
     .notNull()
     .references(() => deliveryZones.id, { onDelete: "restrict" }),
