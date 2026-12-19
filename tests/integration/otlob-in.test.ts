@@ -19,6 +19,7 @@ import {
   deliveryZones,
   financialLedger,
   masterProducts,
+  masterProductVariants,
   orderItemSubstitutions,
   orderItems,
   orderOtps,
@@ -37,7 +38,11 @@ import { seedDatabase } from "../../src/db/seed.ts";
 import { claimDriverPickupNudges } from "../../src/jobs/driver-pickup-nudge.job.ts";
 import { processPendingSlaEscalations } from "../../src/jobs/sla-escalation.job.ts";
 import { processStoreReliability } from "../../src/jobs/store-reliability.job.ts";
-import { getTestOtpForPhone } from "../../src/services/notification.service.ts";
+import {
+  clearTestNotifications,
+  getTestNotifications,
+  getTestOtpForPhone,
+} from "../../src/services/notification.service.ts";
 import { hashOtp } from "../../src/services/otp.service.ts";
 
 const app = createApp();
@@ -4356,5 +4361,533 @@ test("A driver who collects nothing: his company is nudged once, twenty minutes 
     const pass = await processPendingSlaEscalations(new Date(Date.now() + 25 * 60 * 1000));
     assert.ok(pass.driverPickupNudges >= 1);
     assert.ok((await orderState(third.orderId)).notifiedAt instanceof Date);
+  });
+});
+
+test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barcode matching", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const phone = (prefix: string, n: number) => `${prefix}${base}${n}`.slice(0, 11);
+
+  const makeCategory = async (slug: string, nameAr: string) => {
+    const res = await request(app)
+      .post("/api/v1/admin/categories")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        slug: `${slug}-${base}`,
+        nameAr,
+        nameEn: slug,
+        defaultCommissionBps: 1000,
+        allowMultiStop: true,
+        sortOrder: 91,
+        isActive: true,
+      });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.category.id as number;
+  };
+
+  const categoryId = await makeCategory("catalog", "اختبار الكتالوج");
+  const otherCategoryId = await makeCategory("catalog-other", "تصنيف آخر");
+
+  let storeSeq = 0;
+  const makeStore = async (name: string, catId: number = categoryId) => {
+    storeSeq += 1;
+    const created = await request(app)
+      .post("/api/v1/admin/stores")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        categoryId: catId,
+        name,
+        phone: phone("010", storeSeq),
+        addressText: "شارع بورسعيد، نبروه",
+        lat: 31.19,
+        lng: 31.3,
+        ownerName: `صاحب ${name}`,
+        ownerPhone: phone("011", storeSeq),
+        ownerPassword: "Password@123",
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return {
+      storeId: created.body.store.id as number,
+      token: await loginStaff(created.body.ownerUser.phone, "Password@123"),
+    };
+  };
+
+  let barcodeSeq = 0;
+  const nextBarcode = () => {
+    barcodeSeq += 1;
+    return `62999${base}${barcodeSeq}`.slice(0, 13);
+  };
+
+  const makeMaster = async (
+    overrides: Partial<{ categoryId: number; barcode: string | null; nameAr: string; variants: unknown[] }> = {},
+  ) => {
+    const res = await request(app)
+      .post("/api/v1/admin/master-products")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        categoryId: overrides.categoryId ?? categoryId,
+        barcode: overrides.barcode === undefined ? nextBarcode() : overrides.barcode,
+        nameAr: overrides.nameAr ?? "صنف كتالوج",
+        unitType: "piece",
+        variants: overrides.variants ?? [],
+      });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.masterProduct as { id: number; barcode: string | null; nameAr: string; status: string };
+  };
+
+  const storeA = await makeStore("متجر الكتالوج أ");
+  const storeB = await makeStore("متجر الكتالوج ب");
+  const storeOther = await makeStore("متجر تصنيف آخر", otherCategoryId);
+
+  const makeProduct = async (
+    token: string,
+    body: Record<string, unknown>,
+  ) => {
+    const res = await request(app)
+      .post("/api/v1/store/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        name: "صنف",
+        unitType: "piece",
+        variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 1000 }],
+        ...body,
+      });
+    return res;
+  };
+
+  await t.test("an archived product can be restored and keeps its catalogue link", async () => {
+    const entry = await makeMaster({ nameAr: "لبن اختبار" });
+    const created = await makeProduct(storeA.token, { masterProductId: entry.id, name: "لبن اختبار" });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const productId = created.body.product.id as number;
+    assert.equal(created.body.product.masterProductId, entry.id);
+
+    const archived = await request(app)
+      .delete(`/api/v1/store/products/${productId}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(archived.status, 200, JSON.stringify(archived.body));
+
+    const active = await request(app)
+      .get("/api/v1/store/products")
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(
+      active.body.products.some((p: { id: number }) => p.id === productId),
+      false,
+      "an archived product leaves the active list",
+    );
+
+    const archivedList = await request(app)
+      .get("/api/v1/store/products/archived")
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(archivedList.status, 200, JSON.stringify(archivedList.body));
+    const listed = archivedList.body.products.find((p: { id: number }) => p.id === productId);
+    assert.ok(listed, "the archived product is listed");
+    assert.equal(listed.masterProductId, entry.id, "the catalogue link survives archiving");
+
+    const restored = await request(app)
+      .post(`/api/v1/store/products/${productId}/restore`)
+      .set("Authorization", `Bearer ${storeA.token}`)
+      .send({});
+    assert.equal(restored.status, 200, JSON.stringify(restored.body));
+    assert.equal(restored.body.product.isArchived, false);
+    assert.equal(restored.body.product.isAvailable, false, "a restored product comes back paused");
+    assert.equal(restored.body.product.masterProductId, entry.id);
+
+    const activeAgain = await request(app)
+      .get("/api/v1/store/products")
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.ok(activeAgain.body.products.some((p: { id: number }) => p.id === productId));
+
+    const secondRestore = await request(app)
+      .post(`/api/v1/store/products/${productId}/restore`)
+      .set("Authorization", `Bearer ${storeA.token}`)
+      .send({});
+    assert.equal(secondRestore.status, 404);
+    assert.equal(secondRestore.body.error.code, "ARCHIVED_PRODUCT_NOT_FOUND");
+  });
+
+  await t.test("a paused line stays in the cart with a reason and the rest stays valid", async () => {
+    const keep = await makeProduct(storeA.token, {
+      name: "صنف باقي",
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 1000 }],
+    });
+    const pause = await makeProduct(storeA.token, {
+      name: "صنف يتوقف",
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 2000 }],
+    });
+    assert.equal(keep.status, 201, JSON.stringify(keep.body));
+    assert.equal(pause.status, 201, JSON.stringify(pause.body));
+
+    const cust = await loginCustomer(phone("015", 3), "عميل الكتالوج");
+    for (const variantId of [keep.body.variants[0].id, pause.body.variants[0].id]) {
+      const added = await request(app)
+        .post("/api/v1/cart/items")
+        .set("Authorization", `Bearer ${cust.accessToken}`)
+        .send({ variantId, quantity: 1 });
+      assert.equal(added.status, 200, JSON.stringify(added.body));
+    }
+
+    const paused = await request(app)
+      .patch(`/api/v1/store/products/${pause.body.product.id}/availability`)
+      .set("Authorization", `Bearer ${storeA.token}`)
+      .send({ isAvailable: false });
+    assert.equal(paused.status, 200, JSON.stringify(paused.body));
+
+    const cart = await request(app)
+      .get("/api/v1/cart")
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(cart.status, 200, JSON.stringify(cart.body));
+    const lines = cart.body.cart.stores.flatMap((group: { items: unknown[] }) => group.items) as Array<{
+      variantId: number;
+      isAvailable: boolean;
+      unavailableReason: string | null;
+      unavailableMessage: string | null;
+    }>;
+    assert.equal(lines.length, 2, "the paused line is not removed");
+    const pausedLine = lines.find((line) => line.variantId === pause.body.variants[0].id)!;
+    const keepLine = lines.find((line) => line.variantId === keep.body.variants[0].id)!;
+    assert.equal(pausedLine.isAvailable, false);
+    assert.equal(pausedLine.unavailableReason, "PRODUCT_PAUSED");
+    assert.ok(pausedLine.unavailableMessage);
+    assert.equal(keepLine.isAvailable, true);
+    assert.equal(keepLine.unavailableReason, null);
+    assert.equal(cart.body.cart.hasUnavailableItems, true);
+    assert.equal(cart.body.cart.stores[0].hasUnavailableItems, true);
+
+    const addr = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ areaId: nabrohAreaId, label: "البيت", street: "شارع الجيش", lat: 31.189, lng: 31.301, isDefault: true });
+    const checkout = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addr.body.address.id, substitutionPreference: "refund" });
+    assert.equal(checkout.status, 400);
+    assert.equal(checkout.body.error.code, "PRODUCT_UNAVAILABLE");
+
+    // Archiving says something different from pausing, so the app can word it properly.
+    const archived = await request(app)
+      .delete(`/api/v1/store/products/${pause.body.product.id}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(archived.status, 200);
+    const cartAfter = await request(app)
+      .get("/api/v1/cart")
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    const archivedLine = cartAfter.body.cart.stores
+      .flatMap((group: { items: unknown[] }) => group.items)
+      .find((line: { variantId: number }) => line.variantId === pause.body.variants[0].id) as {
+      unavailableReason: string | null;
+    };
+    assert.equal(archivedLine.unavailableReason, "PRODUCT_ARCHIVED");
+  });
+
+  await t.test("a scan that creates a draft tells the admin, and the draft can be rejected", async () => {
+    const barcode = nextBarcode();
+    clearTestNotifications();
+
+    const fetchMock = t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: 1,
+            product: { product_name_ar: "مربى مشمش", brands: "Test Brand", quantity: "500 g" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    let scan;
+    try {
+      scan = await request(app)
+        .get(`/api/v1/store/catalog/barcode/${barcode}`)
+        .set("Authorization", `Bearer ${storeA.token}`);
+    } finally {
+      fetchMock.mock.restore();
+    }
+
+    assert.equal(scan.status, 200, JSON.stringify(scan.body));
+    assert.equal(scan.body.source, "open_food_facts");
+    assert.equal(scan.body.masterProduct.status, "pending_review");
+    assert.equal(scan.body.canLink, false, "a store cannot link an entry that is not approved");
+
+    const draftId = scan.body.masterProduct.id as number;
+    const adminNotices = getTestNotifications().filter(
+      (notice) => notice.event === "admin:master_product_draft",
+    );
+    assert.equal(adminNotices.length, 1, "the admin is told once");
+    assert.equal(adminNotices[0].channel, "admins");
+    assert.equal(adminNotices[0].payload.masterProductId, draftId);
+    assert.equal(adminNotices[0].payload.storeId, storeA.storeId);
+
+    const queue = await request(app)
+      .get("/api/v1/admin/master-products/drafts")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(queue.status, 200, JSON.stringify(queue.body));
+    const queued = queue.body.drafts.find((row: { id: number }) => row.id === draftId);
+    assert.ok(queued, "the draft is in the review queue");
+    assert.equal(queued.storeName, "متجر الكتالوج أ");
+    assert.equal(queue.body.count, queue.body.drafts.length);
+
+    const linked = await makeProduct(storeA.token, { masterProductId: draftId, name: "مربى" });
+    assert.equal(linked.status, 409);
+    assert.equal(linked.body.error.code, "MASTER_PRODUCT_NOT_APPROVED");
+
+    const rejected = await request(app)
+      .post(`/api/v1/admin/master-products/${draftId}/reject`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.masterProduct.status, "rejected");
+
+    const afterReject = await request(app)
+      .get("/api/v1/admin/master-products/drafts")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(
+      afterReject.body.drafts.some((row: { id: number }) => row.id === draftId),
+      false,
+      "a rejected draft leaves the queue",
+    );
+
+    const rescan = await request(app)
+      .get(`/api/v1/store/catalog/barcode/${barcode}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(rescan.body.source, "master_catalog");
+    assert.equal(rescan.body.canLink, false, "a rejected entry is never offered for a new link");
+  });
+
+  await t.test("an edited draft carries its changes to the submitting store with the approval", async () => {
+    const barcode = nextBarcode();
+    const [draft] = await db
+      .insert(masterProducts)
+      .values({
+        categoryId,
+        barcode,
+        nameAr: "مسحوق غسيل",
+        unitType: "pack",
+        source: "open_food_facts",
+        status: "pending_review",
+        submittedByStoreId: storeA.storeId,
+      })
+      .returning();
+
+    clearTestNotifications();
+
+    const edited = await request(app)
+      .patch(`/api/v1/admin/master-products/${draft.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ nameAr: "مسحوق غسيل أوتوماتيك", brand: "Clean" });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(edited.body.masterProduct.nameAr, "مسحوق غسيل أوتوماتيك");
+    const changedFields = (edited.body.changes as Array<{ field: string }>).map((c) => c.field).sort();
+    assert.deepEqual(changedFields, ["brand", "nameAr"]);
+
+    const noChange = await request(app)
+      .patch(`/api/v1/admin/master-products/${draft.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ nameAr: "مسحوق غسيل أوتوماتيك" });
+    assert.equal(noChange.status, 200);
+    assert.equal((noChange.body.changes as unknown[]).length, 0);
+
+    const approved = await request(app)
+      .post(`/api/v1/admin/master-products/${draft.id}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.masterProduct.status, "approved");
+    assert.equal(approved.body.notifiedStoreId, storeA.storeId);
+    assert.equal((approved.body.changes as unknown[]).length, 2);
+
+    const storeNotices = getTestNotifications().filter(
+      (notice) => notice.event === "store:master_product_approved",
+    );
+    assert.equal(storeNotices.length, 1);
+    assert.equal(storeNotices[0].channel, "store");
+    assert.equal(storeNotices[0].targetId, storeA.storeId);
+    const noticeChanges = storeNotices[0].payload.changes as Array<{ field: string; from: string; to: string }>;
+    assert.deepEqual(noticeChanges.map((c) => c.field).sort(), ["brand", "nameAr"]);
+    assert.equal(noticeChanges.find((c) => c.field === "nameAr")!.to, "مسحوق غسيل أوتوماتيك");
+
+    // A second approval must not repeat the notice.
+    clearTestNotifications();
+    const again = await request(app)
+      .post(`/api/v1/admin/master-products/${draft.id}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    assert.equal(again.status, 200);
+    assert.equal(again.body.notifiedStoreId, null);
+    assert.equal(getTestNotifications().length, 0);
+  });
+
+  await t.test("a category mismatch warns the store without blocking the add", async () => {
+    const entry = await makeMaster({ categoryId, nameAr: "صنف تصنيف مختلف" });
+
+    const scan = await request(app)
+      .get(`/api/v1/store/catalog/barcode/${entry.barcode}`)
+      .set("Authorization", `Bearer ${storeOther.token}`);
+    assert.equal(scan.status, 200, JSON.stringify(scan.body));
+    assert.equal(scan.body.source, "master_catalog");
+    assert.equal(scan.body.canLink, true);
+    assert.equal(scan.body.categoryWarning.code, "CATEGORY_MISMATCH");
+    assert.equal(scan.body.categoryWarning.masterCategoryId, categoryId);
+    assert.equal(scan.body.categoryWarning.storeCategoryId, otherCategoryId);
+
+    const created = await makeProduct(storeOther.token, { masterProductId: entry.id, name: "صنف" });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.product.masterProductId, entry.id);
+    assert.equal(created.body.categoryWarning.code, "CATEGORY_MISMATCH");
+
+    const sameCategory = await request(app)
+      .get(`/api/v1/store/catalog/barcode/${entry.barcode}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(sameCategory.body.categoryWarning, null);
+  });
+
+  await t.test("an entry with a linked store cannot be deleted, and can once nothing links", async () => {
+    const entry = await makeMaster({ nameAr: "صنف مرتبط" });
+    const created = await makeProduct(storeA.token, { masterProductId: entry.id, name: "صنف مرتبط" });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const blocked = await request(app)
+      .delete(`/api/v1/admin/master-products/${entry.id}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+    assert.equal(blocked.body.error.code, "MASTER_PRODUCT_IN_USE");
+    assert.equal(blocked.body.error.details.linkedProducts, 1);
+
+    const editable = await request(app)
+      .patch(`/api/v1/admin/master-products/${entry.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ nameAr: "صنف مرتبط معدل" });
+    assert.equal(editable.status, 200, JSON.stringify(editable.body), "editing stays open while linked");
+
+    await db
+      .update(products)
+      .set({ masterProductId: null })
+      .where(eq(products.id, created.body.product.id));
+
+    const allowed = await request(app)
+      .delete(`/api/v1/admin/master-products/${entry.id}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+    assert.equal(allowed.body.deleted, true);
+  });
+
+  await t.test("merging moves the store links and the size links, then removes the duplicate", async () => {
+    const survivor = await makeMaster({
+      nameAr: "أرز",
+      variants: [{ label: "1 كجم", unitType: "kg" }],
+    });
+    const duplicate = await makeMaster({
+      nameAr: "أرز مصري",
+      variants: [{ label: "1 كجم", unitType: "kg" }],
+    });
+
+    const [survivorMasterVariant] = await db
+      .select()
+      .from(masterProductVariants)
+      .where(eq(masterProductVariants.masterProductId, survivor.id));
+    const [duplicateMasterVariant] = await db
+      .select()
+      .from(masterProductVariants)
+      .where(eq(masterProductVariants.masterProductId, duplicate.id));
+    assert.ok(survivorMasterVariant && duplicateMasterVariant);
+
+    const created = await makeProduct(storeA.token, {
+      masterProductId: duplicate.id,
+      name: "أرز مصري",
+      unitType: "kg",
+      variants: [
+        {
+          label: "1 كجم",
+          unitType: "kg",
+          pricePiasters: 3000,
+          masterVariantId: duplicateMasterVariant.id,
+        },
+      ],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const productId = created.body.product.id as number;
+    const storeVariantId = created.body.variants[0].id as number;
+
+    const merged = await request(app)
+      .post(`/api/v1/admin/master-products/${duplicate.id}/merge`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ intoMasterProductId: survivor.id });
+    assert.equal(merged.status, 200, JSON.stringify(merged.body));
+    assert.equal(merged.body.movedProducts, 1);
+    assert.equal(merged.body.remappedVariants, 1);
+
+    const [movedProduct] = await db.select().from(products).where(eq(products.id, productId));
+    assert.equal(movedProduct.masterProductId, survivor.id);
+    const [movedVariant] = await db
+      .select()
+      .from(productVariants)
+      .where(eq(productVariants.id, storeVariantId));
+    assert.equal(movedVariant.masterVariantId, survivorMasterVariant.id, "the size link follows the label");
+
+    const [gone] = await db
+      .select()
+      .from(masterProducts)
+      .where(eq(masterProducts.id, duplicate.id));
+    assert.equal(gone, undefined, "the duplicate is removed");
+
+    const intoSelf = await request(app)
+      .post(`/api/v1/admin/master-products/${survivor.id}/merge`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ intoMasterProductId: survivor.id });
+    assert.equal(intoSelf.status, 400);
+    assert.equal(intoSelf.body.error.code, "MERGE_INTO_SELF");
+  });
+
+  await t.test("two stores carrying the same barcode replace each other with no link on either side", async () => {
+    const barcode = nextBarcode();
+    const first = await makeProduct(storeA.token, {
+      name: "صنف بالباركود",
+      barcode,
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 1000 }],
+    });
+    const second = await makeProduct(storeB.token, {
+      name: "اسم مختلف تماما",
+      barcode,
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 1000 }],
+    });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    assert.equal(first.body.product.masterProductId, null);
+    assert.equal(second.body.product.masterProductId, null);
+
+    const cust = await loginCustomer(phone("012", 4), "عميل البديل");
+    const addr = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ areaId: nabrohAreaId, label: "البيت", street: "شارع الجيش", lat: 31.189, lng: 31.301, isDefault: true });
+    const added = await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId: first.body.variants[0].id, quantity: 1 });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    const checkout = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addr.body.address.id, substitutionPreference: "refund" });
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.body));
+    const stopId = checkout.body.stops[0].id as number;
+    assert.equal(checkout.body.stops[0].storeId, storeA.storeId);
+
+    const rejected = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/reject`)
+      .set("Authorization", `Bearer ${storeA.token}`)
+      .send({ reason: "خلص" });
+    assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.replaced, true, "the barcode alone is enough to find the replacement");
+
+    const detail = await request(app)
+      .get(`/api/v1/orders/${checkout.body.order.id}`)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    const newStop = detail.body.stops.find((stop: { storeId: number }) => stop.storeId === storeB.storeId);
+    assert.ok(newStop, "the second store took the stop over");
+    assert.equal(newStop.status, "awaiting_store");
   });
 });
