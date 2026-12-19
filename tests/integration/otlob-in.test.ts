@@ -4634,12 +4634,32 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
     assert.equal(linked.status, 409);
     assert.equal(linked.body.error.code, "MASTER_PRODUCT_NOT_APPROVED");
 
-    const rejected = await request(app)
+    const withoutReason = await request(app)
       .post(`/api/v1/admin/master-products/${draftId}/reject`)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({});
+    assert.equal(withoutReason.status, 400, "a rejection must carry a reason");
+    assert.equal(withoutReason.body.error.code, "VALIDATION_ERROR");
+
+    clearTestNotifications();
+    const rejected = await request(app)
+      .post(`/api/v1/admin/master-products/${draftId}/reject`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "الصورة غير واضحة والباركود لا يخص المنتج" });
     assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
     assert.equal(rejected.body.masterProduct.status, "rejected");
+    assert.equal(rejected.body.notifiedStoreId, storeA.storeId);
+
+    const rejectionNotices = getTestNotifications().filter(
+      (notice) => notice.event === "store:master_product_rejected",
+    );
+    assert.equal(rejectionNotices.length, 1);
+    assert.equal(rejectionNotices[0].targetId, storeA.storeId);
+    assert.equal(rejectionNotices[0].payload.reason, "الصورة غير واضحة والباركود لا يخص المنتج");
+    assert.ok(
+      rejectionNotices[0].body?.includes("الصورة غير واضحة والباركود لا يخص المنتج"),
+      "the reason is in the message the store reads",
+    );
 
     const afterReject = await request(app)
       .get("/api/v1/admin/master-products/drafts")
@@ -4762,16 +4782,23 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
       .send({ nameAr: "صنف مرتبط معدل" });
     assert.equal(editable.status, 200, JSON.stringify(editable.body), "editing stays open while linked");
 
-    await db
-      .update(products)
-      .set({ masterProductId: null })
-      .where(eq(products.id, created.body.product.id));
+    // A store that archived the product is not selling it, so it does not hold the entry hostage.
+    const archived = await request(app)
+      .delete(`/api/v1/store/products/${created.body.product.id}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(archived.status, 200, JSON.stringify(archived.body));
 
     const allowed = await request(app)
       .delete(`/api/v1/admin/master-products/${entry.id}`)
       .set("Authorization", `Bearer ${adminToken}`);
     assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
     assert.equal(allowed.body.deleted, true);
+
+    const [orphan] = await db
+      .select()
+      .from(products)
+      .where(eq(products.id, created.body.product.id));
+    assert.equal(orphan.masterProductId, null, "the archived product loses the link");
   });
 
   await t.test("merging moves the store links and the size links, then removes the duplicate", async () => {

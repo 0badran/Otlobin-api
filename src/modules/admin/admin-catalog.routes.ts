@@ -19,7 +19,10 @@ import {
 } from "../../db/schema/index.ts";
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { notifyStoreMasterProductApproved } from "../../services/notification.service.ts";
+import {
+  notifyStoreMasterProductApproved,
+  notifyStoreMasterProductRejected,
+} from "../../services/notification.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
@@ -27,6 +30,7 @@ import {
   importMasterBody,
   masterProductBody,
   mergeMasterBody,
+  rejectMasterBody,
   patchMasterBody,
   promoteMasterBody,
 } from "./admin.schema.ts";
@@ -245,15 +249,31 @@ adminCatalogRouter.patch(
 adminCatalogRouter.post(
   "/master-products/:id/reject",
   requireRoles(USER_ROLES.ADMIN),
-  validate({ params: adminIdParam }),
+  validate({ params: adminIdParam, body: rejectMasterBody }),
   async (req, res) => {
+    const { reason } = req.body as z.infer<typeof rejectMasterBody>;
+
     const [updated] = await db
       .update(masterProducts)
       .set({ status: MASTER_PRODUCT_STATUSES.REJECTED, updatedAt: new Date() })
       .where(eq(masterProducts.id, Number(req.params.id)))
       .returning();
     if (!updated) throw notFound("Master product not found");
-    res.json({ masterProduct: updated });
+
+    // The store submitted this entry and is waiting on it. A rejection it never hears about is a
+    // product it will scan again next week.
+    let notifiedStoreId: number | null = null;
+    if (updated.submittedByStoreId !== null) {
+      await notifyStoreMasterProductRejected({
+        masterProductId: updated.id,
+        nameAr: updated.nameAr,
+        storeId: updated.submittedByStoreId,
+        reason,
+      });
+      notifiedStoreId = updated.submittedByStoreId;
+    }
+
+    res.json({ masterProduct: updated, reason, notifiedStoreId });
   },
 );
 
@@ -274,15 +294,17 @@ adminCatalogRouter.delete(
       .where(eq(masterProducts.id, masterProductId));
     if (!existing) throw notFound("Master product not found");
 
+    // A store that archived its product is not selling it, so it does not hold the entry hostage.
     const linked = await db
-      .select({ id: products.id })
+      .select({ id: products.id, isArchived: products.isArchived })
       .from(products)
       .where(eq(products.masterProductId, masterProductId));
-    if (linked.length > 0) {
+    const selling = linked.filter((row) => !row.isArchived);
+    if (selling.length > 0) {
       throw conflict(
-        "Store products still link to this catalogue entry",
+        "Store products still sell this catalogue entry",
         "MASTER_PRODUCT_IN_USE",
-        { linkedProducts: linked.length },
+        { linkedProducts: selling.length, archivedLinkedProducts: linked.length - selling.length },
       );
     }
 

@@ -684,10 +684,27 @@ export async function notifyAdminsMasterProductDraft(
       storeName: input.storeName,
     },
     {
-      title: "Otlob In - catalogue draft",
-      body: `${input.storeName} submitted a draft: ${input.nameAr}${input.barcode ? ` (${input.barcode})` : ""}`,
+      title: "Otlob In - مسودة جديدة في الكتالوج",
+      body: `${input.storeName} أرسل مسودة: ${input.nameAr}${
+        input.barcode ? ` (${input.barcode})` : ""
+      }`,
     },
   );
+}
+
+const MASTER_FIELD_LABELS_AR: Record<string, string> = {
+  nameAr: "الاسم",
+  nameEn: "الاسم الإنجليزي",
+  brand: "الماركة",
+  description: "الوصف",
+  unitType: "الوحدة",
+  imageUrl: "الصورة",
+  barcode: "الباركود",
+  categoryId: "التصنيف",
+};
+
+function masterFieldLabelsAr(fields: string[]): string {
+  return fields.map((field) => MASTER_FIELD_LABELS_AR[field] ?? field).join("، ");
 }
 
 export interface MasterProductApprovedNotice {
@@ -707,8 +724,8 @@ export async function notifyStoreMasterProductApproved(
   const changedFields = input.changes.map((change) => change.field);
   const body =
     changedFields.length === 0
-      ? `Your catalogue entry ${input.nameAr} was approved.`
-      : `Your catalogue entry was approved with changes to ${changedFields.join(", ")}: ${input.nameAr}.`;
+      ? `تم اعتماد صنفك ${input.nameAr} في الكتالوج.`
+      : `تم اعتماد صنفك ${input.nameAr} في الكتالوج بعد تعديل: ${masterFieldLabelsAr(changedFields)}.`;
 
   await emitAndPushToStore(
     input.storeId,
@@ -718,6 +735,35 @@ export async function notifyStoreMasterProductApproved(
       nameAr: input.nameAr,
       changes: input.changes,
     },
-    { title: "Otlob In - catalogue entry approved", body },
+    { title: "Otlob In - تم اعتماد صنفك", body },
+  );
+}
+
+export interface MasterProductRejectedNotice {
+  masterProductId: number;
+  nameAr: string;
+  storeId: number;
+  reason: string;
+}
+
+/**
+ * A rejected draft used to vanish without a word. The store scanned the product and is waiting on
+ * it, so the reason the admin gave travels with the rejection.
+ */
+export async function notifyStoreMasterProductRejected(
+  input: MasterProductRejectedNotice,
+): Promise<void> {
+  await emitAndPushToStore(
+    input.storeId,
+    "store:master_product_rejected",
+    {
+      masterProductId: input.masterProductId,
+      nameAr: input.nameAr,
+      reason: input.reason,
+    },
+    {
+      title: "Otlob In - لم يتم اعتماد صنفك",
+      body: `لم يتم اعتماد مسودة ${input.nameAr}. السبب: ${input.reason}`,
+    },
   );
 }

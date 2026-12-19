@@ -105,6 +105,10 @@ export const patchMasterBody = z.object({
   imageUrl: z.string().trim().nullable().optional(),
 });
 
+export const rejectMasterBody = z.object({
+  reason: z.string().trim().min(3).max(500),
+});
+
 export const mergeMasterBody = z.object({
   intoMasterProductId: z.number().int().positive(),
 });
