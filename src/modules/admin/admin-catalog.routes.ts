@@ -131,6 +131,10 @@ adminCatalogRouter.post(
       .set({
         status: MASTER_PRODUCT_STATUSES.APPROVED,
         ...(nameAr ? { nameAr } : {}),
+        // The refusal is history once the entry is accepted, so it stops reading as current.
+        rejectionReason: null,
+        rejectedByUserId: null,
+        rejectedAt: null,
         updatedAt: new Date(),
       })
       .where(eq(masterProducts.id, masterProductId))
@@ -253,9 +257,16 @@ adminCatalogRouter.post(
   async (req, res) => {
     const { reason } = req.body as z.infer<typeof rejectMasterBody>;
 
+    const rejectedAt = new Date();
     const [updated] = await db
       .update(masterProducts)
-      .set({ status: MASTER_PRODUCT_STATUSES.REJECTED, updatedAt: new Date() })
+      .set({
+        status: MASTER_PRODUCT_STATUSES.REJECTED,
+        rejectionReason: reason,
+        rejectedByUserId: req.user?.id ?? null,
+        rejectedAt,
+        updatedAt: rejectedAt,
+      })
       .where(eq(masterProducts.id, Number(req.params.id)))
       .returning();
     if (!updated) throw notFound("Master product not found");

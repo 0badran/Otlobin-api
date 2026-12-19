@@ -37,6 +37,7 @@ import { errorHandler } from "../../src/middlewares/error.middleware.ts";
 import { seedDatabase } from "../../src/db/seed.ts";
 import { claimDriverPickupNudges } from "../../src/jobs/driver-pickup-nudge.job.ts";
 import { processPendingSlaEscalations } from "../../src/jobs/sla-escalation.job.ts";
+import { purgeArchivedProducts } from "../../src/jobs/archived-product-purge.job.ts";
 import { processStoreReliability } from "../../src/jobs/store-reliability.job.ts";
 import {
   clearTestNotifications,
@@ -4415,7 +4416,7 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
   let barcodeSeq = 0;
   const nextBarcode = () => {
     barcodeSeq += 1;
-    return `62999${base}${barcodeSeq}`.slice(0, 13);
+    return `62${base}${String(barcodeSeq).padStart(3, "0")}`;
   };
 
   const makeMaster = async (
@@ -4656,6 +4657,9 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
     assert.equal(rejectionNotices.length, 1);
     assert.equal(rejectionNotices[0].targetId, storeA.storeId);
     assert.equal(rejectionNotices[0].payload.reason, "الصورة غير واضحة والباركود لا يخص المنتج");
+    assert.equal(rejected.body.masterProduct.rejectionReason, "الصورة غير واضحة والباركود لا يخص المنتج");
+    assert.ok(rejected.body.masterProduct.rejectedAt, "the time of the refusal is recorded");
+    assert.ok(rejected.body.masterProduct.rejectedByUserId, "who refused it is recorded");
     assert.ok(
       rejectionNotices[0].body?.includes("الصورة غير واضحة والباركود لا يخص المنتج"),
       "the reason is in the message the store reads",
@@ -4675,6 +4679,16 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
       .set("Authorization", `Bearer ${storeA.token}`);
     assert.equal(rescan.body.source, "master_catalog");
     assert.equal(rescan.body.canLink, false, "a rejected entry is never offered for a new link");
+
+    // Approving later clears the refusal, so it stops reading as the entry's current state.
+    const approvedAfterRejection = await request(app)
+      .post(`/api/v1/admin/master-products/${draftId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    assert.equal(approvedAfterRejection.status, 200, JSON.stringify(approvedAfterRejection.body));
+    assert.equal(approvedAfterRejection.body.masterProduct.rejectionReason, null);
+    assert.equal(approvedAfterRejection.body.masterProduct.rejectedAt, null);
+    assert.equal(approvedAfterRejection.body.masterProduct.rejectedByUserId, null);
   });
 
   await t.test("an edited draft carries its changes to the submitting store with the approval", async () => {
@@ -4916,5 +4930,162 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
     const newStop = detail.body.stops.find((stop: { storeId: number }) => stop.storeId === storeB.storeId);
     assert.ok(newStop, "the second store took the stop over");
     assert.equal(newStop.status, "awaiting_store");
+  });
+
+  await t.test("an archived product is kept at twenty-nine days and removed at thirty", async () => {
+    const entry = await makeMaster({ nameAr: "صنف ينتهي" });
+    const created = await makeProduct(storeA.token, {
+      masterProductId: entry.id,
+      name: "صنف ينتهي",
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 1000 }],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const productId = created.body.product.id as number;
+    const variantId = created.body.variants[0].id as number;
+
+    // A cart line holding it, to prove the purge takes the cart with it.
+    const cust = await loginCustomer(phone("015", 5), "عميل الانتهاء");
+    const added = await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId, quantity: 1 });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+
+    const archived = await request(app)
+      .delete(`/api/v1/store/products/${productId}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    assert.equal(archived.status, 200, JSON.stringify(archived.body));
+    assert.ok(archived.body.archivedAt, "archiving starts the retention clock");
+
+    const [stamped] = await db.select().from(products).where(eq(products.id, productId));
+    assert.ok(stamped.archivedAt instanceof Date);
+
+    const day = 24 * 60 * 60 * 1000;
+    await db
+      .update(products)
+      .set({ archivedAt: new Date(Date.now() - 29 * day) })
+      .where(eq(products.id, productId));
+
+    const atTwentyNine = await purgeArchivedProducts();
+    assert.equal(
+      atTwentyNine.purged.some((row) => row.id === productId),
+      false,
+      "a product inside the window is untouched",
+    );
+    const [stillThere] = await db.select().from(products).where(eq(products.id, productId));
+    assert.ok(stillThere, "still in the store's archived list at twenty-nine days");
+
+    await db
+      .update(products)
+      .set({ archivedAt: new Date(Date.now() - 30 * day - 60_000) })
+      .where(eq(products.id, productId));
+
+    const atThirty = await purgeArchivedProducts();
+    assert.equal(atThirty.retentionDays, 30);
+    assert.ok(atThirty.purged.some((row) => row.id === productId), "gone at thirty days");
+
+    const [removed] = await db.select().from(products).where(eq(products.id, productId));
+    assert.equal(removed, undefined, "the product row is removed for good");
+    const [variantGone] = await db
+      .select()
+      .from(productVariants)
+      .where(eq(productVariants.id, variantId));
+    assert.equal(variantGone, undefined, "its variants go with it");
+
+    const cart = await request(app)
+      .get("/api/v1/cart")
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    const lines = cart.body.cart.stores.flatMap(
+      (group: { items: Array<{ variantId: number }> }) => group.items,
+    );
+    assert.equal(
+      lines.some((line: { variantId: number }) => line.variantId === variantId),
+      false,
+      "the cart line is gone too",
+    );
+  });
+
+  await t.test("purging an archived product frees the catalogue entry it was linked to", async () => {
+    const entry = await makeMaster({ nameAr: "صنف يتحرر" });
+    const created = await makeProduct(storeA.token, { masterProductId: entry.id, name: "صنف يتحرر" });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const productId = created.body.product.id as number;
+
+    // While the product is archived but not yet purged, the link is still there.
+    await request(app)
+      .delete(`/api/v1/store/products/${productId}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    const [linked] = await db.select().from(products).where(eq(products.id, productId));
+    assert.equal(linked.masterProductId, entry.id, "archiving keeps the link until the purge");
+
+    await db
+      .update(products)
+      .set({ archivedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000) })
+      .where(eq(products.id, productId));
+    const purge = await purgeArchivedProducts();
+    assert.ok(purge.purged.some((row) => row.id === productId));
+
+    const freed = await request(app)
+      .delete(`/api/v1/admin/master-products/${entry.id}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(freed.status, 200, JSON.stringify(freed.body));
+    assert.equal(freed.body.deleted, true);
+  });
+
+  await t.test("an old order line still reads correctly after its product is purged", async () => {
+    const product = await makeProduct(storeA.token, {
+      name: "صنف في طلب قديم",
+      variants: [{ label: "قطعة", unitType: "piece", pricePiasters: 2500 }],
+    });
+    assert.equal(product.status, 201, JSON.stringify(product.body));
+    const productId = product.body.product.id as number;
+    const variantId = product.body.variants[0].id as number;
+
+    const cust = await loginCustomer(phone("012", 6), "عميل الطلب القديم");
+    const addr = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ areaId: nabrohAreaId, label: "البيت", street: "شارع الجيش", lat: 31.189, lng: 31.301, isDefault: true });
+    const added = await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId, quantity: 2 });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    const checkout = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addr.body.address.id, substitutionPreference: "refund" });
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.body));
+    const orderId = checkout.body.order.id as number;
+    const stopId = checkout.body.stops[0].id as number;
+
+    const [before] = await db.select().from(orderItems).where(eq(orderItems.orderStopId, stopId));
+    assert.equal(before.productId, productId);
+
+    await request(app)
+      .delete(`/api/v1/store/products/${productId}`)
+      .set("Authorization", `Bearer ${storeA.token}`);
+    await db
+      .update(products)
+      .set({ archivedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000) })
+      .where(eq(products.id, productId));
+    const purge = await purgeArchivedProducts();
+    assert.ok(purge.purged.some((row) => row.id === productId));
+
+    const [after] = await db.select().from(orderItems).where(eq(orderItems.orderStopId, stopId));
+    assert.equal(after.productId, null, "the link is released, not the line");
+    assert.equal(after.variantId, null);
+    assert.equal(after.productNameSnapshot, "صنف في طلب قديم");
+    assert.equal(after.unitPricePiasters, 2500);
+    assert.equal(after.totalPricePiasters, 5000);
+    assert.equal(after.quantity, 2);
+    assert.equal(after.commissionRateBpsSnapshot, before.commissionRateBpsSnapshot);
+
+    const detail = await request(app)
+      .get(`/api/v1/orders/${orderId}`)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    const stop = detail.body.stops.find((row: { id: number }) => row.id === stopId);
+    assert.equal(stop.subtotalPiasters, 5000, "the bill the customer sees does not move");
   });
 });

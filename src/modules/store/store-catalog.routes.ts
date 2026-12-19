@@ -435,6 +435,7 @@ storeCatalogRouter.post(
       .set({
         isArchived: false,
         isAvailable: isAvailable ?? false,
+        archivedAt: null,
         updatedAt: new Date(),
       })
       .where(
@@ -447,14 +448,30 @@ storeCatalogRouter.post(
   },
 );
 
+/**
+ * Archiving starts the retention clock: the product is kept for the platform's retention window and
+ * then removed for good. Archiving twice does not restart the clock.
+ */
 storeCatalogRouter.delete("/products/:id", validate({ params: storeIdParam }), async (req, res) => {
   const storeId = getStoreId(req);
   const productId = Number(req.params.id);
+
+  const [existing] = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.id, productId), eq(products.storeId, storeId)));
+  if (!existing) throw notFound("Product not found");
+
   const [archived] = await db
     .update(products)
-    .set({ isArchived: true, isAvailable: false, updatedAt: new Date() })
+    .set({
+      isArchived: true,
+      isAvailable: false,
+      archivedAt: existing.archivedAt ?? new Date(),
+      updatedAt: new Date(),
+    })
     .where(and(eq(products.id, productId), eq(products.storeId, storeId)))
     .returning();
   if (!archived) throw notFound("Product not found");
-  res.json({ message: "Product archived" });
+  res.json({ message: "Product archived", archivedAt: archived.archivedAt });
 });

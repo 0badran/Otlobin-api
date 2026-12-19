@@ -26,6 +26,10 @@ export const masterProducts = pgTable("master_products", {
   submittedByStoreId: integer("submitted_by_store_id").references(() => stores.id, {
     onDelete: "set null",
   }),
+  /** Why the admin refused this entry, who refused it and when. Cleared when it is approved. */
+  rejectionReason: text("rejection_reason"),
+  rejectedByUserId: integer("rejected_by_user_id"),
+  rejectedAt: timestamp("rejected_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

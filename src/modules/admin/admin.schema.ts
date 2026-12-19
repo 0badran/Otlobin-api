@@ -40,6 +40,7 @@ export const settingsPatchBody = z.object({
   geofenceHardMeters: z.number().int().min(200).max(20000).optional(),
   autoBanFailedCodThreshold: z.number().int().min(1).max(10).optional(),
   showDeliveryFeeBeforeCart: z.boolean().optional(),
+  archivedProductRetentionDays: z.number().int().min(1).max(365).optional(),
 });
 
 export const categoryBody = z.object({

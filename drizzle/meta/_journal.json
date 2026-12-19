@@ -113,6 +113,13 @@
       "when": 1797705756254,
       "tag": "0015_product_catalog_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797706499555,
+      "tag": "0016_archived_product_purge",
+      "breakpoints": true
     }
   ]
 }

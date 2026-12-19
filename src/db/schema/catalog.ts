@@ -27,6 +27,11 @@ export const products = pgTable("products", {
   barcode: varchar("barcode", { length: 64 }),
   isAvailable: boolean("is_available").notNull().default(true),
   isArchived: boolean("is_archived").notNull().default(false),
+  /**
+   * When the store archived this product. The purge clock runs from here, not from updatedAt, so a
+   * later edit cannot keep a removed product alive.
+   */
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
   commissionBpsOverride: integer("commission_bps_override"),
   maxQtyPerOrder: integer("max_qty_per_order"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
