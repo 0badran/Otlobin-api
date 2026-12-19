@@ -94,6 +94,14 @@ export const financialLedger = pgTable(
     settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
       onDelete: "set null",
     }),
+    /**
+     * How many settlement periods have closed with this row deliberately left out because its
+     * collection was not approved yet. One carry is allowed: a second close refuses while the row
+     * is still unapproved, so a company has at most two periods to hand the cash over.
+     */
+    carryCount: integer("carry_count").notNull().default(0),
+    /** When the row was last carried, for the admin screen. */
+    carriedAt: timestamp("carried_at", { withTimezone: true }),
     accountScope: varchar("account_scope", { length: 30 }).notNull(),
     entryType: varchar("entry_type", { length: 40 }).notNull(),
     amountPiasters: integer("amount_piasters").notNull(),

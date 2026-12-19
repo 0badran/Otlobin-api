@@ -64,6 +64,13 @@
       "when": 1797680051740,
       "tag": "0008_shipping_company_address",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797687383460,
+      "tag": "0009_settlement_carry",
+      "breakpoints": true
     }
   ]
 }

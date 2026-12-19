@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { alias } from "drizzle-orm/pg-core";
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -87,6 +87,8 @@ async function findUnsettledGapBefore(executor: DbOrTx, from: Date) {
       and(
         isNull(financialLedger.settlementId),
         lt(financialLedger.createdAt, from),
+        // A carried row is older than the period on purpose, it is not a gap.
+        eq(financialLedger.carryCount, 0),
         inArray(financialLedger.entryType, [...WEEKLY_SETTLEMENT_ENTRY_TYPES]),
       ),
     )
@@ -103,31 +105,128 @@ async function findUnsettledGapBefore(executor: DbOrTx, from: Date) {
   };
 }
 
-async function querySettleableLedgerRows(
+/**
+ * Ledger rows a close can see: unsettled, in the settlement entry types, created before the period
+ * ends, and either created inside the period or carried here from an earlier one. Carried rows keep
+ * their original created_at, so the carry flag is what brings them back.
+ */
+function settlementCandidateFilter(from: Date, to: Date) {
+  return and(
+    isNull(financialLedger.settlementId),
+    lt(financialLedger.createdAt, to),
+    or(gte(financialLedger.createdAt, from), gt(financialLedger.carryCount, 0)),
+    inArray(financialLedger.entryType, [...WEEKLY_SETTLEMENT_ENTRY_TYPES]),
+  );
+}
+
+/**
+ * Ids first, then the joined detail: Postgres refuses FOR UPDATE on the nullable side of an outer
+ * join, so the lock is taken on financial_ledger alone.
+ */
+async function selectSettlementCandidateIds(
   executor: DbOrTx,
   from: Date,
   to: Date,
   forUpdate = false,
 ) {
   const query = executor
+    .select({ id: financialLedger.id })
+    .from(financialLedger)
+    .where(settlementCandidateFilter(from, to))
+    .orderBy(asc(financialLedger.id));
+
+  const rows = forUpdate ? await query.for("update") : await query;
+  return rows.map((row) => row.id);
+}
+
+interface SettlementCandidate {
+  id: number;
+  parentOrderId: number | null;
+  entryType: string;
+  amountPiasters: number;
+  shippingCompanyId: number | null;
+  carryCount: number;
+  carriedAt: Date | null;
+  collectionApprovedAt: Date | null;
+  orderNumber: string | null;
+  deliveredAt: Date | null;
+  companyName: string | null;
+}
+
+async function loadSettlementCandidates(
+  executor: DbOrTx,
+  ids: number[],
+): Promise<SettlementCandidate[]> {
+  if (ids.length === 0) {
+    return [];
+  }
+  return executor
     .select({
       id: financialLedger.id,
       parentOrderId: financialLedger.parentOrderId,
       entryType: financialLedger.entryType,
       amountPiasters: financialLedger.amountPiasters,
+      shippingCompanyId: financialLedger.shippingCompanyId,
+      carryCount: financialLedger.carryCount,
+      carriedAt: financialLedger.carriedAt,
+      collectionApprovedAt: parentOrders.collectionApprovedAt,
+      orderNumber: parentOrders.orderNumber,
+      deliveredAt: parentOrders.deliveredAt,
+      companyName: users.companyName,
     })
     .from(financialLedger)
-    .where(
-      and(
-        isNull(financialLedger.settlementId),
-        gte(financialLedger.createdAt, from),
-        lt(financialLedger.createdAt, to),
-        inArray(financialLedger.entryType, [...WEEKLY_SETTLEMENT_ENTRY_TYPES]),
-      ),
-    )
+    .leftJoin(parentOrders, eq(financialLedger.parentOrderId, parentOrders.id))
+    .leftJoin(users, eq(financialLedger.shippingCompanyId, users.id))
+    .where(inArray(financialLedger.id, ids))
     .orderBy(asc(financialLedger.id));
+}
 
-  return forUpdate ? query.for("update") : query;
+/**
+ * Commission earned by a shipping company's delivery only counts once the admin approved that
+ * company's collection: until then the cash has not been handed over, so the books must not say it
+ * has. Commission with no company behind it (deliveries made before companies existed, or by a
+ * driver who belongs to none) has nobody to hand cash over, so it settles as before.
+ */
+function candidateNeedsApproval(row: SettlementCandidate) {
+  return (
+    row.entryType === LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED && row.shippingCompanyId !== null
+  );
+}
+
+function classifySettlementCandidates(rows: SettlementCandidate[]) {
+  const settleable: SettlementCandidate[] = [];
+  const carriedForward: SettlementCandidate[] = [];
+  const blocked: SettlementCandidate[] = [];
+
+  for (const row of rows) {
+    if (!candidateNeedsApproval(row) || row.collectionApprovedAt !== null) {
+      settleable.push(row);
+      continue;
+    }
+    if (row.carryCount === 0) {
+      carriedForward.push(row);
+    } else {
+      blocked.push(row);
+    }
+  }
+
+  return { settleable, carriedForward, blocked };
+}
+
+function describeHeldCandidates(rows: SettlementCandidate[]) {
+  return {
+    count: rows.length,
+    commissionPiasters: rows.reduce((sum, row) => sum + row.amountPiasters, 0),
+    orders: rows.map((row) => ({
+      parentOrderId: row.parentOrderId,
+      orderNumber: row.orderNumber,
+      companyId: row.shippingCompanyId,
+      companyName: row.companyName,
+      commissionPiasters: row.amountPiasters,
+      deliveredAt: row.deliveredAt,
+      carriedAt: row.carriedAt,
+    })),
+  };
 }
 
 async function aggregateSettlementMetrics(
@@ -186,16 +285,19 @@ async function aggregateSettlementMetrics(
 }
 
 async function computeSettlementPreview(from: Date, to: Date) {
-  const [overlap, unsettledGap, rows] = await Promise.all([
+  const [overlap, unsettledGap, candidateIds] = await Promise.all([
     findOverlappingSettlement(db, from, to),
     findUnsettledGapBefore(db, from),
-    querySettleableLedgerRows(db, from, to, false),
+    selectSettlementCandidateIds(db, from, to),
   ]);
 
-  const summary = await aggregateSettlementMetrics(db, from, to, rows);
+  const candidates = await loadSettlementCandidates(db, candidateIds);
+  const { settleable, carriedForward, blocked } = classifySettlementCandidates(candidates);
+  const summary = await aggregateSettlementMetrics(db, from, to, settleable);
   const periodNotEnded = to.getTime() > Date.now();
-  const hasUnsettledEntries = rows.length > 0;
-  const canClose = !periodNotEnded && !overlap && !unsettledGap && hasUnsettledEntries;
+  const hasUnsettledEntries = settleable.length > 0;
+  const canClose =
+    !periodNotEnded && !overlap && !unsettledGap && hasUnsettledEntries && blocked.length === 0;
 
   return {
     ...summary,
@@ -203,6 +305,10 @@ async function computeSettlementPreview(from: Date, to: Date) {
     periodNotEnded,
     conflict: overlap,
     unsettledGap,
+    // What a close would leave out and push into the next period, and what is already carried and
+    // still unapproved, which blocks the close.
+    carriedForward: describeHeldCandidates(carriedForward),
+    blocked: describeHeldCandidates(blocked),
     canClose,
   };
 }
@@ -564,7 +670,7 @@ adminOperationsRouter.post(
       );
     }
 
-    const settlement = await db.transaction(async (tx) => {
+    const closed = await db.transaction(async (tx) => {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(${SETTLEMENT_CLOSE_ADVISORY_LOCK_ID}::bigint)`,
       );
@@ -592,15 +698,35 @@ adminOperationsRouter.post(
         );
       }
 
-      const lockedRows = await querySettleableLedgerRows(tx, from, to, true);
-      if (lockedRows.length === 0) {
+      const lockedIds = await selectSettlementCandidateIds(tx, from, to, true);
+      const candidates = await loadSettlementCandidates(tx, lockedIds);
+      const { settleable, carriedForward, blocked } = classifySettlementCandidates(candidates);
+
+      // Already carried once and still unapproved: refuse and name the orders, so the admin knows
+      // exactly which company owes the cash. Nothing is written.
+      if (blocked.length > 0) {
+        throw conflict(
+          "Some commissions were already carried once and their collections are still unapproved",
+          "SETTLEMENT_UNAPPROVED_COLLECTIONS_CARRIED",
+          describeHeldCandidates(blocked),
+        );
+      }
+
+      if (settleable.length === 0) {
+        if (carriedForward.length > 0) {
+          throw conflict(
+            "Nothing in this period has an approved collection to settle",
+            "SETTLEMENT_NOTHING_APPROVED",
+            describeHeldCandidates(carriedForward),
+          );
+        }
         throw conflict(
           "No unsettled ledger entries found in the requested period",
           "NO_UNSETTLED_ENTRIES",
         );
       }
 
-      const summary = await aggregateSettlementMetrics(tx, from, to, lockedRows);
+      const summary = await aggregateSettlementMetrics(tx, from, to, settleable);
       const [created] = await tx
         .insert(weeklySettlements)
         .values({
@@ -612,23 +738,40 @@ adminOperationsRouter.post(
         })
         .returning();
 
-      const lockedIds = lockedRows.map((r) => r.id);
+      const settleableIds = settleable.map((row) => row.id);
       const updatedRows = await tx
         .update(financialLedger)
         .set({ settlementId: created.id })
-        .where(and(inArray(financialLedger.id, lockedIds), isNull(financialLedger.settlementId)))
+        .where(and(inArray(financialLedger.id, settleableIds), isNull(financialLedger.settlementId)))
         .returning({ id: financialLedger.id });
 
-      if (updatedRows.length !== lockedIds.length) {
+      if (updatedRows.length !== settleableIds.length) {
         throw new Error(
-          `Settlement ledger update mismatch: expected ${lockedIds.length}, updated ${updatedRows.length}`,
+          `Settlement ledger update mismatch: expected ${settleableIds.length}, updated ${updatedRows.length}`,
         );
       }
 
-      return created;
+      // Mark what this close left out. The next close picks these up by carry_count, and refuses
+      // if they are still unapproved by then.
+      if (carriedForward.length > 0) {
+        await tx
+          .update(financialLedger)
+          .set({
+            carryCount: sql`${financialLedger.carryCount} + 1`,
+            carriedAt: new Date(),
+          })
+          .where(
+            inArray(
+              financialLedger.id,
+              carriedForward.map((row) => row.id),
+            ),
+          );
+      }
+
+      return { settlement: created, carriedForward: describeHeldCandidates(carriedForward) };
     });
 
-    res.status(201).json({ settlement });
+    res.status(201).json(closed);
   },
 );
 

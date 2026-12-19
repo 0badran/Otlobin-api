@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import test, { after, before } from "node:test";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import sharp from "sharp";
 import request from "supertest";
 import { createApp } from "../../src/app.ts";
@@ -34,6 +34,25 @@ import { processPendingSlaEscalations } from "../../src/jobs/sla-escalation.job.
 import { getTestOtpForPhone } from "../../src/services/notification.service.ts";
 
 const app = createApp();
+
+/**
+ * The admin approves each collection in the real flow, and the settlement only counts commission
+ * whose collection was approved. Fixtures that test settlement maths mark their delivered orders
+ * approved here instead of walking the two-step collection flow for every order; the approval flow
+ * itself is covered by the shipping-company tests.
+ */
+async function approveAllDeliveredCollections() {
+  await db
+    .update(parentOrders)
+    .set({ collectionConfirmedAt: new Date(), collectionApprovedAt: new Date() })
+    .where(
+      and(
+        eq(parentOrders.status, PARENT_ORDER_STATUSES.DELIVERED),
+        isNull(parentOrders.collectionApprovedAt),
+      ),
+    );
+}
+
 
 let adminToken = "";
 let nabrohAreaId = 0;
@@ -709,6 +728,7 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
   assert.equal(deliverRes.body.order.status, "delivered");
 
   // Weekly settlement preview reflects accrued platform commission & delivery fee
+  await approveAllDeliveredCollections();
   const previewRes = await request(app)
     .get(
       `/api/v1/admin/settlements/preview?from=${new Date(Date.now() - 3600_000).toISOString()}&to=${new Date(Date.now() + 3600_000).toISOString()}`,
@@ -1305,6 +1325,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     .where(eq(financialLedger.parentOrderId, w3Order.id));
 
   await t.test("W1 with only store_payout_cash & customer_debt_added has no settleable entries and returns 409 on close", async () => {
+    await approveAllDeliveredCollections();
     const prev = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-01-01&to=2026-01-08")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1314,6 +1335,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(prev.body.preview.hasUnsettledEntries, false);
     assert.equal(prev.body.preview.canClose, false);
 
+    await approveAllDeliveredCollections();
     const closeW1 = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1323,6 +1345,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
   });
 
   await t.test("Preview on W3 returns 200 with unsettledGap warning while close blocks with 409 + oldestUnsettledAt", async () => {
+    await approveAllDeliveredCollections();
     const prevW3 = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-01-15&to=2026-01-22")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1334,6 +1357,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
       "2026-01-07T22:10:00.000Z",
     );
 
+    await approveAllDeliveredCollections();
     const closeW3Blocked = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1349,6 +1373,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
   let closedW2Id = 0;
 
   await t.test("W2 captures 23:50->00:10 order completely, parses Africa/Cairo dates, matches preview & computes full net", async () => {
+    await approveAllDeliveredCollections();
     const prevW2 = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-01-08&to=2026-01-15")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1361,6 +1386,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     // commission + debt only: the 1500 delivery fee belongs to the shipping company
     assert.equal(prevW2.body.preview.netDueToPlatformPiasters, 1650);
 
+    await approveAllDeliveredCollections();
     const closeW2 = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1390,6 +1416,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
   });
 
   await t.test("Preview on closed W2 returns 200 with conflict; retry close returns 409 with existing settlement; overlap returns 409", async () => {
+    await approveAllDeliveredCollections();
     const prevClosed = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-01-08&to=2026-01-15")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1398,6 +1425,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(prevClosed.body.preview.conflict.type, "SETTLEMENT_ALREADY_CLOSED");
     assert.equal(prevClosed.body.preview.conflict.existingSettlement.id, closedW2Id);
 
+    await approveAllDeliveredCollections();
     const retryClose = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1406,6 +1434,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(retryClose.body.error.code, "SETTLEMENT_ALREADY_CLOSED");
     assert.equal(retryClose.body.error.details.settlement.id, closedW2Id);
 
+    await approveAllDeliveredCollections();
     const overlapClose = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1437,6 +1466,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
 
   await t.test("Validation rejects future end date, inverted/equal range, and non-ISO dates with 400", async () => {
     const futureTo = new Date(Date.now() + 3600_000).toISOString();
+    await approveAllDeliveredCollections();
     const futureRes = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1444,12 +1474,14 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(futureRes.status, 400);
     assert.equal(futureRes.body.error.code, "SETTLEMENT_PERIOD_NOT_ENDED");
 
+    await approveAllDeliveredCollections();
     const equalRes = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ from: "2026-01-22", to: "2026-01-22" });
     assert.equal(equalRes.status, 400);
 
+    await approveAllDeliveredCollections();
     const badFormatRes = await request(app)
       .get("/api/v1/admin/settlements/preview?from=01/22/2026&to=2026-01-29")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1592,6 +1624,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     .where(eq(financialLedger.parentOrderId, unpaid.orderId));
 
   // Snapshot W1 preview BEFORE returning the order (test #4 boundary invariance)
+  await approveAllDeliveredCollections();
   const previewW1Before = await request(app)
     .get("/api/v1/admin/settlements/preview?from=2026-02-01&to=2026-02-08")
     .set("Authorization", `Bearer ${adminToken}`);
@@ -1689,6 +1722,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
   });
 
   await t.test("3 & 4. Settlement after return has zero commission/orders/sales and W1 preview is unchanged across week boundary", async () => {
+    await approveAllDeliveredCollections();
     const previewW1After = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-02-01&to=2026-02-08")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1704,6 +1738,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     assert.equal(previewW1After.body.preview.totalPlatformCommissionPiasters, 0);
     assert.equal(previewW1After.body.preview.netDueToPlatformPiasters, 0);
 
+    await approveAllDeliveredCollections();
     const previewW2 = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-02-08&to=2026-02-15")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -1780,6 +1815,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     assert.equal(feeRow.amountPiasters, 1500);
 
     // The fee is the shipping company's revenue, so the platform has nothing to settle this week.
+    await approveAllDeliveredCollections();
     const closeW2 = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
@@ -1820,6 +1856,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
       .set({ createdAt: new Date("2026-02-16T12:00:00+02:00") })
       .where(eq(financialLedger.parentOrderId, normal.orderId));
 
+    await approveAllDeliveredCollections();
     const prevW3 = await request(app)
       .get("/api/v1/admin/settlements/preview?from=2026-02-15&to=2026-02-22")
       .set("Authorization", `Bearer ${adminToken}`);
@@ -2198,6 +2235,7 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
     // A window nothing else touches, so the deltas below belong to this one order.
     const window = "from=2025-06-01&to=2025-06-08";
 
+    await approveAllDeliveredCollections();
     const previewBefore = await request(app)
       .get(`/api/v1/admin/settlements/preview?${window}`)
       .set("Authorization", `Bearer ${adminToken}`);
@@ -2244,6 +2282,7 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
     assert.equal(feeRow.settlementId, null);
     assert.equal(commissionRow.settlementId, null);
 
+    await approveAllDeliveredCollections();
     const previewAfter = await request(app)
       .get(`/api/v1/admin/settlements/preview?${window}`)
       .set("Authorization", `Bearer ${adminToken}`);
@@ -2934,5 +2973,226 @@ test("Driver account: created by the company with the phone as password, edits p
       .get("/api/v1/driver/profile")
       .set("Authorization", `Bearer ${driver1Token}`);
     assert.equal(profileAfter.body.profile.hasDefaultPassword, false);
+  });
+});
+
+test("Settlement carry: unapproved commission rolls once, then blocks the close", async (t) => {
+  // A clean ledger, so the two periods below contain only what this test creates.
+  await db.execute(sql`TRUNCATE TABLE weekly_settlements, financial_ledger RESTART IDENTITY`);
+
+  const base = String(Date.now()).slice(-7);
+  const companyPhone = `015${base}1`;
+  const driverPhone = `012${base}2`;
+
+  const companyRes = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      name: "Carry Logistics",
+      companyName: "Carry Logistics",
+      phone: companyPhone,
+      password: "Carry@123456",
+    });
+  assert.equal(companyRes.status, 201, JSON.stringify(companyRes.body));
+  const companyToken = await loginStaff(companyPhone, "Carry@123456");
+
+  const driverRes = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${companyToken}`)
+    .send({ name: "سائق الترحيل", phone: driverPhone });
+  assert.equal(driverRes.status, 201, JSON.stringify(driverRes.body));
+  const driverId = driverRes.body.driver.id as number;
+  const driverToken = await loginStaff(driverPhone, driverPhone);
+
+  let customerSeq = 0;
+  const makeDeliveredOrder = async () => {
+    customerSeq += 1;
+    const cust = await loginCustomer(`011${base}${customerSeq}`.slice(0, 11), `عميل ${customerSeq}`);
+    const addrRes = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({
+        areaId: nabrohAreaId,
+        label: "البيت",
+        street: "نبروه",
+        lat: 31.189,
+        lng: 31.301,
+        isDefault: true,
+      });
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    const checkout = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addrRes.body.address.id });
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.body));
+    const orderId = checkout.body.order.id as number;
+    const stopId = checkout.body.stops[0].id as number;
+
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    const assigned = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
+    const arrived = await request(app)
+      .post(`/api/v1/driver/stops/${stopId}/arrive`)
+      .set("Authorization", `Bearer ${driverToken}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.body));
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arrived.body.pickupCode });
+    const delivered = await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/deliver`)
+      .set("Authorization", `Bearer ${driverToken}`);
+    assert.equal(delivered.status, 200, JSON.stringify(delivered.body));
+    return { orderId, orderNumber: checkout.body.order.orderNumber as string };
+  };
+
+  const approveCollection = async (orderId: number) => {
+    const confirmed = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/confirm-collection`)
+      .set("Authorization", `Bearer ${companyToken}`);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+    const approved = await request(app)
+      .patch(`/api/v1/admin/orders/${orderId}/approve-collection`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  };
+
+  const approvedOrder = await makeDeliveredOrder();
+  const unapprovedOrder = await makeDeliveredOrder();
+  await approveCollection(approvedOrder.orderId);
+
+  // Both deliveries land in the first period.
+  const inFirstPeriod = new Date("2026-11-02T12:00:00+02:00");
+  await db
+    .update(parentOrders)
+    .set({ deliveredAt: inFirstPeriod })
+    .where(inArray(parentOrders.id, [approvedOrder.orderId, unapprovedOrder.orderId]));
+  await db
+    .update(financialLedger)
+    .set({ createdAt: inFirstPeriod })
+    .where(inArray(financialLedger.parentOrderId, [approvedOrder.orderId, unapprovedOrder.orderId]));
+
+  const [approvedCommission] = await db
+    .select({ amount: financialLedger.amountPiasters })
+    .from(financialLedger)
+    .where(
+      and(
+        eq(financialLedger.parentOrderId, approvedOrder.orderId),
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+      ),
+    );
+  const [unapprovedCommission] = await db
+    .select({ amount: financialLedger.amountPiasters })
+    .from(financialLedger)
+    .where(
+      and(
+        eq(financialLedger.parentOrderId, unapprovedOrder.orderId),
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+      ),
+    );
+  assert.ok(approvedCommission.amount > 0);
+  assert.ok(unapprovedCommission.amount > 0);
+
+  await t.test("the preview counts only the approved collection and warns about the other", async () => {
+    const preview = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-11-01&to=2026-11-08")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    const p = preview.body.preview;
+    assert.equal(p.totalPlatformCommissionPiasters, approvedCommission.amount);
+    assert.equal(p.carriedForward.count, 1);
+    assert.equal(p.carriedForward.orders[0].parentOrderId, unapprovedOrder.orderId);
+    assert.equal(p.carriedForward.orders[0].companyName, "Carry Logistics");
+    assert.equal(p.carriedForward.commissionPiasters, unapprovedCommission.amount);
+    assert.equal(p.blocked.count, 0);
+    assert.equal(p.canClose, true);
+  });
+
+  await t.test("the close settles the approved one and carries the other", async () => {
+    const close = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-11-01", to: "2026-11-08" });
+    assert.equal(close.status, 201, JSON.stringify(close.body));
+    assert.equal(
+      close.body.settlement.totalPlatformCommissionPiasters,
+      approvedCommission.amount,
+    );
+    assert.equal(close.body.carriedForward.count, 1);
+    assert.equal(close.body.carriedForward.orders[0].parentOrderId, unapprovedOrder.orderId);
+
+    const carriedRows = await db
+      .select({
+        parentOrderId: financialLedger.parentOrderId,
+        carryCount: financialLedger.carryCount,
+        settlementId: financialLedger.settlementId,
+      })
+      .from(financialLedger)
+      .where(eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED));
+    const carried = carriedRows.find((r) => r.parentOrderId === unapprovedOrder.orderId);
+    const settled = carriedRows.find((r) => r.parentOrderId === approvedOrder.orderId);
+    assert.equal(carried?.carryCount, 1);
+    assert.equal(carried?.settlementId, null);
+    assert.equal(settled?.settlementId, close.body.settlement.id);
+  });
+
+  await t.test("the next close refuses while the carried commission is still unapproved", async () => {
+    const blockedPreview = await request(app)
+      .get("/api/v1/admin/settlements/preview?from=2026-11-08&to=2026-11-15")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(blockedPreview.status, 200);
+    assert.equal(blockedPreview.body.preview.canClose, false);
+    assert.equal(blockedPreview.body.preview.blocked.count, 1);
+    assert.equal(blockedPreview.body.preview.blocked.orders[0].parentOrderId, unapprovedOrder.orderId);
+
+    const close = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-11-08", to: "2026-11-15" });
+    assert.equal(close.status, 409, JSON.stringify(close.body));
+    assert.equal(close.body.error.code, "SETTLEMENT_UNAPPROVED_COLLECTIONS_CARRIED");
+    assert.equal(close.body.error.details.count, 1);
+    assert.equal(close.body.error.details.orders[0].parentOrderId, unapprovedOrder.orderId);
+    assert.equal(close.body.error.details.orders[0].orderNumber, unapprovedOrder.orderNumber);
+    assert.equal(
+      close.body.error.details.orders[0].commissionPiasters,
+      unapprovedCommission.amount,
+    );
+
+    // Nothing was written by the refused close.
+    const settlements = await db.select().from(weeklySettlements);
+    assert.equal(settlements.length, 1);
+  });
+
+  await t.test("once approved, the carried commission settles in the next period", async () => {
+    await approveCollection(unapprovedOrder.orderId);
+
+    const close = await request(app)
+      .post("/api/v1/admin/settlements/close")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ from: "2026-11-08", to: "2026-11-15" });
+    assert.equal(close.status, 201, JSON.stringify(close.body));
+    assert.equal(close.body.settlement.totalPlatformCommissionPiasters, unapprovedCommission.amount);
+    assert.equal(close.body.carriedForward.count, 0);
+
+    const [row] = await db
+      .select({ settlementId: financialLedger.settlementId })
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.parentOrderId, unapprovedOrder.orderId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+        ),
+      );
+    assert.equal(row.settlementId, close.body.settlement.id);
   });
 });
