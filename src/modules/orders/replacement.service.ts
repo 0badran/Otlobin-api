@@ -93,12 +93,14 @@ export async function matchStopItemsAtStore(
 
   const lines = [];
   for (const oldItem of wanted) {
+    // The barcode comes first: it is the one identifier that survives a rename and does not depend
+    // on either store having linked its product to the catalogue.
     const product =
-      (oldItem.masterProductIdSnapshot !== null
-        ? targetProducts.find((row) => row.masterProductId === oldItem.masterProductIdSnapshot)
-        : undefined) ??
       (oldItem.barcodeSnapshot
         ? targetProducts.find((row) => row.barcode === oldItem.barcodeSnapshot)
+        : undefined) ??
+      (oldItem.masterProductIdSnapshot !== null
+        ? targetProducts.find((row) => row.masterProductId === oldItem.masterProductIdSnapshot)
         : undefined) ??
       targetProducts.find((row) =>
         row.name.toLowerCase().includes(oldItem.productNameSnapshot.toLowerCase()),
