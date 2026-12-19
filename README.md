@@ -96,7 +96,7 @@ Defined and validated in `src/config/env.ts` (see `.env.example`):
   - `/api/v1/orders` — COD checkout, order tracking, store stop replacement/continue, cancellation, ratings, and issues
   - `/api/v1/store` — Store profile, working hours, staff, sub-categories, barcode/master catalog lookup, products/variants, and stop fulfillment
   - `/api/v1/driver` — Availability, GPS location updates, available/active orders, arrival geofencing, delivery & COD failure handling
-  - `/api/v1/admin` — Platform settings, categories, delivery zones/areas, master catalog, stores, drivers, settlements, issues, and customer moderation
+  - `/api/v1/admin` — Platform settings, categories, delivery zones/areas, master catalog, stores, drivers, shipping companies, commission claims, issues, and customer moderation
 
 ### Realtime (Socket.IO)
 

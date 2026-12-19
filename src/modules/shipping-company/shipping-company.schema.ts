@@ -128,3 +128,28 @@ export const createShippingCompanyBody = z
     message: "lat and lng must be sent together",
     path: ["lng"],
   });
+
+/**
+ * A company declares it paid the platform what it owes. The amount, the rows it covers and the
+ * period are all derived from the ledger by the server, so the only thing the client can send is
+ * its own reference for the transfer.
+ */
+export const submitCommissionClaimBody = z.object({
+  referenceNote: z.string().trim().max(200).optional(),
+});
+
+export const commissionClaimListQuerySchema = z.object({
+  status: z.enum(["pending", "accepted", "rejected"]).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+/**
+ * The assignment picker asks for available=true so it cannot offer a driver who is off duty. The
+ * full list, including everyone on the drivers page, is the default.
+ */
+export const companyDriversQuerySchema = z.object({
+  available: z
+    .enum(["true", "false"])
+    .transform((value) => value === "true")
+    .optional(),
+});

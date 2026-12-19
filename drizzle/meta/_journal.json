@@ -71,6 +71,13 @@
       "when": 1797687383460,
       "tag": "0009_settlement_carry",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797693283687,
+      "tag": "0010_company_commission_claims",
+      "breakpoints": true
     }
   ]
 }

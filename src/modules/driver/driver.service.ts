@@ -260,6 +260,9 @@ export async function completeOrderDelivery(driverId: number, parentOrderId: num
           parentOrderId,
           driverId,
           customerId: customer.id,
+          // Attributed like the commission: the cash the driver collected sits with his company, so
+          // the company is the one that hands this over in its claim.
+          shippingCompanyId,
           accountScope: "shipping",
           entryType: LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
           amountPiasters: settledDebt,

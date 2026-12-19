@@ -17,6 +17,7 @@ import {
   parentOrders,
   products,
   stores,
+  users,
 } from "../../db/schema/index.ts";
 import { stopOtpVerifyLimiter } from "../../middlewares/rate-limit.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
@@ -468,6 +469,37 @@ storeStopsRouter.post(
         amountPiasters: -stop.driverPayStorePiasters,
         note: `Store refunded cash to driver upon return OTP for stop ${stop.stopCode}`,
       });
+
+      // Goods that come back after the order was delivered take the platform's commission with
+      // them: the accrual is reversed for this stop, so the shipping company owes nothing on goods
+      // the customer never kept. A return before delivery has no accrual yet, so nothing is written.
+      const [deliveredParent] = await tx
+        .select({ status: parentOrders.status, driverId: parentOrders.driverId })
+        .from(parentOrders)
+        .where(eq(parentOrders.id, stop.parentOrderId));
+
+      if (
+        deliveredParent?.status === PARENT_ORDER_STATUSES.DELIVERED &&
+        stop.commissionPiasters > 0
+      ) {
+        const [returnedDriver] = deliveredParent.driverId
+          ? await tx
+              .select({ shippingCompanyId: users.shippingCompanyId })
+              .from(users)
+              .where(eq(users.id, deliveredParent.driverId))
+          : [];
+        await tx.insert(financialLedger).values({
+          parentOrderId: stop.parentOrderId,
+          orderStopId: stop.id,
+          storeId: stop.storeId,
+          driverId: deliveredParent.driverId ?? otp.driverId,
+          shippingCompanyId: returnedDriver?.shippingCompanyId ?? null,
+          accountScope: "platform",
+          entryType: LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
+          amountPiasters: -stop.commissionPiasters,
+          note: `Platform commission reversed for returned stop ${stop.stopCode}`,
+        });
+      }
 
       await tx.insert(orderStatusHistory).values({
         parentOrderId: stop.parentOrderId,

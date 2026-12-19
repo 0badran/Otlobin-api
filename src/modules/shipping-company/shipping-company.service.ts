@@ -1,5 +1,8 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
+  COMMISSION_CLAIM_ENTRY_TYPES,
+  COMMISSION_CLAIM_STATUSES,
+  GOODS_TAKEN_STOP_STATUSES,
   LEDGER_ENTRY_TYPES,
   PARENT_ORDER_STATUSES,
   STOP_STATUSES,
@@ -12,6 +15,7 @@ import {
   orderStatusHistory,
   orderStops,
   parentOrders,
+  shippingCompanyCommissionClaims,
   shippingCompanyProfiles,
   users,
 } from "../../db/schema/index.ts";
@@ -131,7 +135,10 @@ export async function listCompanyDriverIds(companyId: number): Promise<number[]>
   return rows.map((r) => r.id);
 }
 
-export async function listCompanyDrivers(companyId: number) {
+export async function listCompanyDrivers(
+  companyId: number,
+  filters: { availableOnly?: boolean } = {},
+) {
   const rows = await db
     .select({
       id: users.id,
@@ -174,7 +181,13 @@ export async function listCompanyDrivers(companyId: number) {
     .groupBy(parentOrders.driverId);
 
   const countMap = new Map(activeCounts.map((c) => [c.driverId, c.count]));
-  return rows.map((r) => ({ ...r, activeOrdersCount: countMap.get(r.id) ?? 0 }));
+  const withCounts = rows.map((r) => ({
+    ...r,
+    activeOrdersCount: countMap.get(r.id) ?? 0,
+    // What the assignment picker may offer: an inactive or unavailable driver cannot be assigned.
+    isAssignable: r.isActive && r.isAvailable === true && !r.isBanned,
+  }));
+  return filters.availableOnly ? withCounts.filter((driver) => driver.isAssignable) : withCounts;
 }
 
 export async function getCompanyDriverOrThrow(companyId: number, driverId: number) {
@@ -433,7 +446,11 @@ export async function listCompanyOrders(companyId: number, filters: CompanyOrder
       createdAt: parentOrders.createdAt,
       deliveredAt: parentOrders.deliveredAt,
       collectionConfirmedAt: parentOrders.collectionConfirmedAt,
-      collectionApprovedAt: parentOrders.collectionApprovedAt,
+      hasPickedUpStops: sql<boolean>`exists (
+        select 1 from order_stops picked
+        where picked.parent_order_id = ${parentOrders.id}
+          and picked.status in ('picked_up', 'returning', 'returned')
+      )`,
     })
     .from(parentOrders)
     .leftJoin(users, eq(parentOrders.driverId, users.id))
@@ -445,6 +462,8 @@ export async function listCompanyOrders(companyId: number, filters: CompanyOrder
   return rows.map((row) => ({
     ...row,
     deliveryFeePiasters: row.baseDeliveryFeePiasters + row.extraStopsFeePiasters,
+    // The dashboard hides reassignment once the driver holds any of the goods.
+    canReassign: !row.hasPickedUpStops,
   }));
 }
 
@@ -470,9 +489,32 @@ export async function assignDriverToOrder(
       throw badRequest("Order is not ready for assignment", "INVALID_ORDER_STATE");
     }
 
+    // Nobody takes an order after he has started collecting: he may already be carrying stock.
+    const [taken] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(orderStops)
+      .where(
+        and(
+          eq(orderStops.parentOrderId, orderId),
+          inArray(orderStops.status, [...GOODS_TAKEN_STOP_STATUSES]),
+        ),
+      );
+    if ((taken?.count ?? 0) > 0) {
+      throw conflict(
+        "The driver has already taken goods from a store, so this order cannot be assigned again",
+        "GOODS_ALREADY_PICKED_UP",
+      );
+    }
+
     const [driver] = await tx
-      .select()
+      .select({
+        id: users.id,
+        name: users.name,
+        isActive: users.isActive,
+        isAvailable: driverProfiles.isAvailable,
+      })
       .from(users)
+      .leftJoin(driverProfiles, eq(driverProfiles.userId, users.id))
       .where(
         and(
           eq(users.id, driverId),
@@ -485,6 +527,9 @@ export async function assignDriverToOrder(
     }
     if (!driver.isActive) {
       throw badRequest("Driver is deactivated", "DRIVER_INACTIVE");
+    }
+    if (driver.isAvailable !== true) {
+      throw conflict("Driver is not available for assignment", "DRIVER_NOT_AVAILABLE");
     }
 
     const now = new Date();
@@ -525,6 +570,10 @@ export async function assignDriverToOrder(
   return result;
 }
 
+/**
+ * The company records that it received this order's money. It is the company's own bookkeeping: the
+ * commission is outstanding from delivery either way, and nothing about a claim depends on it.
+ */
 export async function confirmOrderCollection(
   companyId: number,
   actorUserId: number,
@@ -545,7 +594,10 @@ export async function confirmOrderCollection(
       throw notFound("Order not found for this company");
     }
     if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
-      throw badRequest("Only a delivered order can have its collection confirmed", "INVALID_ORDER_STATE");
+      throw badRequest(
+        "Only a delivered order can have its collection confirmed",
+        "INVALID_ORDER_STATE",
+      );
     }
     if (order.collectionConfirmedAt !== null) {
       throw conflict("Collection already confirmed", "COLLECTION_ALREADY_CONFIRMED");
@@ -553,34 +605,11 @@ export async function confirmOrderCollection(
 
     const [updated] = await tx
       .update(parentOrders)
-      .set({ collectionConfirmedAt: new Date(), collectionConfirmedBy: actorUserId, updatedAt: new Date() })
-      .where(eq(parentOrders.id, orderId))
-      .returning();
-
-    return updated;
-  });
-}
-
-export async function approveOrderCollection(actorUserId: number, orderId: number) {
-  return db.transaction(async (tx) => {
-    const [order] = await tx
-      .select()
-      .from(parentOrders)
-      .where(eq(parentOrders.id, orderId))
-      .for("update");
-    if (!order) {
-      throw notFound("Order not found");
-    }
-    if (order.collectionConfirmedAt === null) {
-      throw conflict("Collection has not been confirmed by the company yet", "COLLECTION_NOT_CONFIRMED");
-    }
-    if (order.collectionApprovedAt !== null) {
-      throw conflict("Collection already approved", "COLLECTION_ALREADY_APPROVED");
-    }
-
-    const [updated] = await tx
-      .update(parentOrders)
-      .set({ collectionApprovedAt: new Date(), collectionApprovedBy: actorUserId, updatedAt: new Date() })
+      .set({
+        collectionConfirmedAt: new Date(),
+        collectionConfirmedBy: actorUserId,
+        updatedAt: new Date(),
+      })
       .where(eq(parentOrders.id, orderId))
       .returning();
 
@@ -601,7 +630,7 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
       netToCompanyPiasters: 0,
     },
     returns: { stops: 0, orders: 0, goodsValuePiasters: 0, lostDeliveryFeesPiasters: 0 },
-    owed: { commissionAccruedPiasters: 0, confirmedPiasters: 0, settledPiasters: 0, outstandingPiasters: 0 },
+    owed: { outstandingPiasters: 0, pendingClaimPiasters: 0, settledPiasters: 0 },
   };
   if (driverIds.length === 0) {
     return empty;
@@ -623,11 +652,12 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
     );
 
   // The fee and the commission are read from the ledger by the company frozen on the row, on the
-  // same created_at window the weekly settlement uses, so both sides of the book agree.
+  // same created_at window a claim covers, so both sides of the book agree. Commission is net of the
+  // reversals written when goods came back.
   const [ledgerRevenue] = await db
     .select({
       fees: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.entryType} = ${LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED}), 0)::int`,
-      commission: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.entryType} = ${LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED}), 0)::int`,
+      commission: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.entryType} in (${LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED}, ${LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN})), 0)::int`,
     })
     .from(financialLedger)
     .where(
@@ -636,6 +666,7 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
         inArray(financialLedger.entryType, [
           LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
           LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+          LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
         ]),
         gte(financialLedger.createdAt, from),
         lt(financialLedger.createdAt, to),
@@ -706,15 +737,25 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
   const [owed] = await db
     .select({
       accrued: sql<number>`coalesce(sum(${financialLedger.amountPiasters}), 0)::int`,
-      confirmed: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${parentOrders.collectionConfirmedAt} is not null and ${parentOrders.collectionApprovedAt} is null), 0)::int`,
-      settled: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${parentOrders.collectionApprovedAt} is not null), 0)::int`,
+      settled: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.commissionClaimId} is not null), 0)::int`,
     })
     .from(financialLedger)
-    .innerJoin(parentOrders, eq(financialLedger.parentOrderId, parentOrders.id))
     .where(
       and(
-        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+        inArray(financialLedger.entryType, [...COMMISSION_CLAIM_ENTRY_TYPES]),
         eq(financialLedger.shippingCompanyId, companyId),
+      ),
+    );
+
+  const [waiting] = await db
+    .select({
+      amount: sql<number>`coalesce(sum(${shippingCompanyCommissionClaims.claimedAmountPiasters}), 0)::int`,
+    })
+    .from(shippingCompanyCommissionClaims)
+    .where(
+      and(
+        eq(shippingCompanyCommissionClaims.shippingCompanyId, companyId),
+        eq(shippingCompanyCommissionClaims.status, COMMISSION_CLAIM_STATUSES.PENDING),
       ),
     );
 
@@ -722,7 +763,6 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
   const deliveryFeesPiasters = ledgerRevenue?.fees ?? 0;
   const commissionPiasters = ledgerRevenue?.commission ?? 0;
   const lostDeliveryFeesPiasters = returnedOrders.reduce((sum, r) => sum + Number(r.fee), 0);
-  const commissionAccruedPiasters = owed?.accrued ?? 0;
   const settledPiasters = owed?.settled ?? 0;
 
   return {
@@ -746,10 +786,9 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
       lostDeliveryFeesPiasters,
     },
     owed: {
-      commissionAccruedPiasters,
-      confirmedPiasters: owed?.confirmed ?? 0,
+      outstandingPiasters: (owed?.accrued ?? 0) - settledPiasters,
+      pendingClaimPiasters: waiting?.amount ?? 0,
       settledPiasters,
-      outstandingPiasters: commissionAccruedPiasters - settledPiasters,
     },
   };
 }

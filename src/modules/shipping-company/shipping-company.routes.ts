@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import { GOODS_TAKEN_STOP_STATUSES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import { orderStops, parentOrders, stores, users } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
@@ -11,11 +12,14 @@ import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import {
   assignDriverBody,
   availableOrdersQuerySchema,
+  commissionClaimListQuerySchema,
+  companyDriversQuerySchema,
   companyIdParam,
   companyOrdersQuerySchema,
   companyPasswordBody,
   companyStatsQuerySchema,
   createCompanyDriverBody,
+  submitCommissionClaimBody,
   updateCompanyAddressBody,
   updateCompanyDriverBody,
 } from "./shipping-company.schema.ts";
@@ -33,6 +37,11 @@ import {
   updateCompanyAddress,
   updateCompanyDriver,
 } from "./shipping-company.service.ts";
+import {
+  getCommissionSummary,
+  listCompanyClaims,
+  submitCommissionClaim,
+} from "../../services/commission-claims.service.ts";
 
 export const shippingCompanyRoutes = Router();
 
@@ -105,10 +114,17 @@ shippingCompanyRoutes.patch(
   },
 );
 
-shippingCompanyRoutes.get("/drivers", async (req, res) => {
-  const drivers = await listCompanyDrivers(req.user!.id);
-  res.json({ drivers });
-});
+shippingCompanyRoutes.get(
+  "/drivers",
+  validate({ query: companyDriversQuerySchema }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof companyDriversQuerySchema>;
+    const drivers = await listCompanyDrivers(req.user!.id, {
+      availableOnly: query.available === true,
+    });
+    res.json({ drivers });
+  },
+);
 
 shippingCompanyRoutes.get(
   "/drivers/:id",
@@ -196,10 +212,18 @@ shippingCompanyRoutes.get("/orders/:id", validate({ params: companyIdParam }), a
     .innerJoin(stores, eq(orderStops.storeId, stores.id))
     .where(eq(orderStops.parentOrderId, row.order.id));
 
+  // Once any stop is picked up the driver is carrying stock, so the order can no longer be handed
+  // to someone else. The dashboard reads canReassign to hide the button.
+  const hasPickedUpStops = stops.some((stop) =>
+    (GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(stop.status),
+  );
+
   res.json({
     order: {
       ...row.order,
       deliveryFeePiasters: row.order.baseDeliveryFeePiasters + row.order.extraStopsFeePiasters,
+      hasPickedUpStops,
+      canReassign: !hasPickedUpStops,
       stops,
     },
   });
@@ -253,6 +277,10 @@ shippingCompanyRoutes.post(
   },
 );
 
+/**
+ * The company records that it received the order's money. Record only: it does not settle anything
+ * and no claim depends on it.
+ */
 shippingCompanyRoutes.post(
   "/orders/:id/confirm-collection",
   validate({ params: companyIdParam }),
@@ -263,9 +291,41 @@ shippingCompanyRoutes.post(
         id: order.id,
         orderNumber: order.orderNumber,
         collectionConfirmedAt: order.collectionConfirmedAt,
-        collectionApprovedAt: order.collectionApprovedAt,
       },
     });
+  },
+);
+
+/**
+ * What the company owes the platform right now: the total, the Cairo-week breakdown, the claim
+ * waiting for review, and the last few claims.
+ */
+shippingCompanyRoutes.get("/commission", async (req, res) => {
+  res.json({ commission: await getCommissionSummary(req.user!.id) });
+});
+
+/**
+ * The company declares it handed the money over. The server takes the whole outstanding balance at
+ * this moment, so a claim can never skip part of it, and refuses a second claim while one waits.
+ */
+shippingCompanyRoutes.post(
+  "/commission/claims",
+  // The only thing the client may send is its own reference, so a body is optional.
+  validate({ body: submitCommissionClaimBody.default({}) }),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof submitCommissionClaimBody>;
+    const claim = await submitCommissionClaim(req.user!.id, req.user!.id, body.referenceNote ?? null);
+    res.status(201).json({ claim });
+  },
+);
+
+shippingCompanyRoutes.get(
+  "/commission/claims",
+  validate({ query: commissionClaimListQuerySchema }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof commissionClaimListQuerySchema>;
+    const claims = await listCompanyClaims(req.user!.id, { status: query.status, limit: query.limit });
+    res.json({ claims });
   },
 );
 

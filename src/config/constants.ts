@@ -140,19 +140,30 @@ export const LEDGER_ENTRY_TYPES = {
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[keyof typeof LEDGER_ENTRY_TYPES];
 
 /**
- * Ledger entry types settled by weekly_settlements: what the shipping companies owe the platform.
- * That is the platform commission plus any customer debt collected on its behalf.
- * The delivery fee is the shipping company's own revenue, so delivery_fee_accrued never settles to
- * the platform and keeps settlement_id = NULL. Driver cash custody entries (customer_collect_cash,
+ * Ledger entry types a shipping company hands over to the platform, and so the ones a commission
+ * claim covers: the platform commission accrued on that company's deliveries, less the commission
+ * reversed when the goods came back, plus any customer debt the driver collected on the platform's
+ * behalf. The delivery fee is the company's own revenue, so delivery_fee_accrued is never claimed
+ * and keeps commission_claim_id = NULL. Driver cash custody entries (customer_collect_cash,
  * store_payout_cash, store_payout_reversed) and open receivables (customer_debt_added) likewise
- * stay unsettled.
+ * stay out of a claim.
  */
-export const WEEKLY_SETTLEMENT_ENTRY_TYPES = [
+export const COMMISSION_CLAIM_ENTRY_TYPES = [
   LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+  LEDGER_ENTRY_TYPES.COMMISSION_REVERSED_RETURN,
   LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
 ] as const;
 
-export const SETTLEMENT_CLOSE_ADVISORY_LOCK_ID = 9_001_001;
+/** Serialises claim review, so two admins cannot settle the same claim twice. */
+export const COMMISSION_CLAIM_REVIEW_ADVISORY_LOCK_ID = 9_001_001;
+
+export const COMMISSION_CLAIM_STATUSES = {
+  PENDING: "pending",
+  ACCEPTED: "accepted",
+  REJECTED: "rejected",
+} as const;
+export type CommissionClaimStatus =
+  (typeof COMMISSION_CLAIM_STATUSES)[keyof typeof COMMISSION_CLAIM_STATUSES];
 
 export const ORDER_ISSUE_TYPES = {
   MISSING_ITEM: "missing_item",
@@ -169,6 +180,16 @@ export const ORDER_ISSUE_STATUSES = {
   REJECTED: "rejected",
 } as const;
 export type OrderIssueStatus = (typeof ORDER_ISSUE_STATUSES)[keyof typeof ORDER_ISSUE_STATUSES];
+
+/**
+ * Stop statuses that mean the driver has already taken goods from that store. From the first pickup
+ * on, the order cannot be handed to another driver: he is carrying someone's stock.
+ */
+export const GOODS_TAKEN_STOP_STATUSES = [
+  "picked_up",
+  "returning",
+  "returned",
+] as const;
 
 export const CAIRO_TIMEZONE = "Africa/Cairo";
 /**

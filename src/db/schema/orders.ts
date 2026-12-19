@@ -57,12 +57,12 @@ export const parentOrders = pgTable("parent_orders", {
   selfCancelLockedAt: timestamp("self_cancel_locked_at", { withTimezone: true }),
   estimatedDeliveryAt: timestamp("estimated_delivery_at", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  /**
+   * The company's own record that it received this order's money. It is not a gate: the commission
+   * is outstanding from the moment the order is delivered, whether or not this was set.
+   */
   collectionConfirmedAt: timestamp("collection_confirmed_at", { withTimezone: true }),
   collectionConfirmedBy: integer("collection_confirmed_by").references(() => users.id, {
-    onDelete: "set null",
-  }),
-  collectionApprovedAt: timestamp("collection_approved_at", { withTimezone: true }),
-  collectionApprovedBy: integer("collection_approved_by").references(() => users.id, {
     onDelete: "set null",
   }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),

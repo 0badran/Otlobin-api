@@ -1,7 +1,11 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { LEDGER_ENTRY_TYPES } from "../config/constants.ts";
 import { db, pool } from "./index.ts";
-import { financialLedger, orderStops, weeklySettlements } from "./schema/index.ts";
+import {
+  financialLedger,
+  orderStops,
+  shippingCompanyCommissionClaims,
+} from "./schema/index.ts";
 
 export interface BackfillLegacyRow {
   ledgerId: number;
@@ -29,7 +33,8 @@ export interface BackfillReturnLedgerResult {
  * into store_payout_reversed entries using order_stops.driver_pay_store_piasters
  * while preserving original created_at timestamps.
  *
- * Refuses to run if weekly_settlements is non-empty.
+ * Refuses to run once any shipping company has submitted a commission claim, because from then on
+ * commission_reversed_return is written by the return flow itself and those rows are real.
  */
 export async function backfillLegacyReturnLedger(
   options: { apply?: boolean } = {},
@@ -37,13 +42,13 @@ export async function backfillLegacyReturnLedger(
   const apply = options.apply ?? false;
 
   return db.transaction(async (tx) => {
-    const [settlementRow] = await tx
+    const [claimRow] = await tx
       .select({ cnt: sql<number>`count(*)::int` })
-      .from(weeklySettlements);
+      .from(shippingCompanyCommissionClaims);
 
-    if ((settlementRow?.cnt ?? 0) > 0) {
+    if ((claimRow?.cnt ?? 0) > 0) {
       throw new Error(
-        `Refusing to run backfill: weekly_settlements contains ${settlementRow.cnt} row(s)`,
+        `Refusing to run backfill: shipping_company_commission_claims contains ${claimRow.cnt} row(s)`,
       );
     }
 
@@ -132,7 +137,7 @@ export async function backfillLegacyReturnLedger(
         store_id,
         driver_id,
         customer_id,
-        settlement_id,
+        commission_claim_id,
         account_scope,
         entry_type,
         amount_piasters,

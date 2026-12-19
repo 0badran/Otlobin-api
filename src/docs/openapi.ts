@@ -16,6 +16,7 @@ import {
   productCommissionBody,
   promoteMasterBody,
   reassignDriverBody,
+  rejectClaimBody,
   settingsPatchBody,
   updateIssueBody,
   updateStoreAdminBody,
@@ -29,6 +30,7 @@ import {
   verifyOtpBody,
 } from "../modules/auth/auth.schema.ts";
 import { addCartItemBody, updateCartItemBody } from "../modules/cart/cart.schema.ts";
+import { submitCommissionClaimBody } from "../modules/shipping-company/shipping-company.schema.ts";
 import { addressBody, addressPatchBody } from "../modules/customer/customer.schema.ts";
 import {
   driverAvailabilityBody,
@@ -195,7 +197,10 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/shipping-company/orders", "Shipping company", "The company's own orders", true);
   addEndpoint("get", "/api/v1/shipping-company/orders/{id}", "Shipping company", "Order detail with stops and store contacts", true);
   addEndpoint("post", "/api/v1/shipping-company/orders/{id}/assign-driver", "Shipping company", "Assign one of the company's drivers to a ready order", true);
-  addEndpoint("post", "/api/v1/shipping-company/orders/{id}/confirm-collection", "Shipping company", "Confirm the driver handed over the collected cash", true);
+  addEndpoint("post", "/api/v1/shipping-company/orders/{id}/confirm-collection", "Shipping company", "Record that the company received a delivered order's money", true);
+  addEndpoint("get", "/api/v1/shipping-company/commission", "Shipping company", "Commission owed to the app, by week, with the claim waiting for review", true);
+  addEndpoint("post", "/api/v1/shipping-company/commission/claims", "Shipping company", "Claim the whole outstanding commission as paid", true, submitCommissionClaimBody);
+  addEndpoint("get", "/api/v1/shipping-company/commission/claims", "Shipping company", "The company's commission claims", true);
   addEndpoint("get", "/api/v1/shipping-company/stats", "Shipping company", "Sales, returns and commission owed to the app", true);
   addEndpoint("get", "/api/v1/geo/governorates", "Geo", "The 27 Egyptian governorates for the address dropdown", true);
   addEndpoint("get", "/api/v1/geo/reverse", "Geo", "Reverse geocode device coordinates into governorate, city and address", true);
@@ -220,14 +225,16 @@ export function buildOpenApiSpec() {
   addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store or set commission override", true, updateStoreAdminBody);
   addEndpoint("patch", "/api/v1/admin/products/{id}/commission", "Admin", "Set product commission override", true, productCommissionBody);
   addEndpoint("post", "/api/v1/admin/orders/{id}/reassign-driver", "Admin", "Reassign driver & revoke old pickup OTPs", true, reassignDriverBody);
-  addEndpoint("get", "/api/v1/admin/settlements/preview", "Admin", "Preview weekly shipping settlement", true);
-  addEndpoint("post", "/api/v1/admin/settlements/close", "Admin", "Close weekly settlement period", true);
+  addEndpoint("get", "/api/v1/admin/commission/claims", "Admin", "Shipping company commission claims awaiting review", true);
+  addEndpoint("get", "/api/v1/admin/commission/claims/{id}", "Admin", "One claim with the ledger rows it covers", true);
+  addEndpoint("patch", "/api/v1/admin/commission/claims/{id}/accept", "Admin", "Accept a claim: the money arrived, the rows settle", true);
+  addEndpoint("patch", "/api/v1/admin/commission/claims/{id}/reject", "Admin", "Reject a claim with a reason; the amount stays outstanding", true, rejectClaimBody);
+  addEndpoint("get", "/api/v1/admin/commission/overview", "Admin", "Per company: outstanding commission, its age, pending claims, accepted total", true);
   addEndpoint("get", "/api/v1/admin/issues", "Admin", "List customer order issues", true);
   addEndpoint("get", "/api/v1/admin/returns", "Admin", "List returning and returned stops with filters", true);
   addEndpoint("post", "/api/v1/admin/shipping-companies", "Admin", "Create a shipping company account", true);
   addEndpoint("get", "/api/v1/admin/shipping-companies", "Admin", "List shipping companies with driver counts", true);
   addEndpoint("get", "/api/v1/admin/orders", "Admin", "Every order with status, company, driver, area and amounts", true);
-  addEndpoint("patch", "/api/v1/admin/orders/{id}/approve-collection", "Admin", "Approve a collection confirmed by a shipping company", true);
   addEndpoint("patch", "/api/v1/admin/issues/{id}", "Admin", "Update/resolve customer order issue", true, updateIssueBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/ban", "Admin", "Ban/unban customer & revoke sessions", true, banCustomerBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/cod-block", "Admin", "Toggle customer COD block", true, codBlockBody);

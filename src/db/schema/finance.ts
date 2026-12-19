@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  bigint,
   boolean,
   check,
   index,
@@ -9,6 +8,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
   varchar,
 } from "drizzle-orm/pg-core";
 import { orderStops, parentOrders } from "./orders.ts";
@@ -37,36 +37,59 @@ export const platformSettings = pgTable("platform_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const weeklySettlements = pgTable(
-  "weekly_settlements",
+/**
+ * A shipping company's declaration that it has handed the platform the money it owes: the
+ * commission accrued on its deliveries plus any customer debt its drivers collected, up to the
+ * moment the claim was submitted. The admin accepts it when the money actually arrived and rejects
+ * it when it did not, with a reason. A rejected claim stays as history and the company submits a
+ * new one; the period it names is the Cairo week of the oldest row it covers, so a claim that spans
+ * several weeks reports where it starts.
+ */
+export const shippingCompanyCommissionClaims = pgTable(
+  "shipping_company_commission_claims",
   {
     id: serial("id").primaryKey(),
+    shippingCompanyId: integer("shipping_company_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    /** Cairo week of the oldest ledger row the claim covers. */
     periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    /** End of the Cairo week in which the claim was submitted. */
     periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
-    totalOrdersCount: integer("total_orders_count").notNull().default(0),
-    totalGrossSalesPiasters: bigint("total_gross_sales_piasters", { mode: "number" })
+    /** Computed by the server from the ledger; never taken from the client. */
+    claimedAmountPiasters: integer("claimed_amount_piasters").notNull(),
+    entryCount: integer("entry_count").notNull(),
+    /** Highest financial_ledger.id the claim covers, so a later row can never ride along. */
+    ledgerWatermarkId: integer("ledger_watermark_id").notNull(),
+    status: varchar("status", { length: 20 }).notNull().default("pending"),
+    /** The company's own reference, such as a bank transfer number. */
+    referenceNote: text("reference_note"),
+    submittedBy: integer("submitted_by")
       .notNull()
-      .default(0),
-    totalPlatformCommissionPiasters: bigint("total_platform_commission_piasters", { mode: "number" })
-      .notNull()
-      .default(0),
-    totalCustomerDebtCollectedPiasters: bigint("total_customer_debt_collected_piasters", {
-      mode: "number",
-    })
-      .notNull()
-      .default(0),
-    netDueToPlatformPiasters: bigint("net_due_to_platform_piasters", { mode: "number" })
-      .notNull()
-      .default(0),
-    status: varchar("status", { length: 20 }).notNull().default("open"),
-    settledByAdminId: integer("settled_by_admin_id").references(() => users.id, {
-      onDelete: "set null",
-    }),
-    settledAt: timestamp("settled_at", { withTimezone: true }),
-    notes: text("notes"),
+      .references(() => users.id, { onDelete: "restrict" }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    reviewedBy: integer("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    rejectionReason: text("rejection_reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [check("weekly_settlements_valid_period", sql`${table.periodStart} < ${table.periodEnd}`)],
+  (table) => [
+    check(
+      "shipping_company_commission_claims_valid_period",
+      sql`${table.periodStart} < ${table.periodEnd}`,
+    ),
+    // One open claim per company: a second submission while the first waits is a mistake, not a
+    // second payment.
+    uniqueIndex("shipping_company_commission_claims_pending_uq")
+      .on(table.shippingCompanyId)
+      .where(sql`${table.status} = 'pending'`),
+    index("shipping_company_commission_claims_company_idx").on(
+      table.shippingCompanyId,
+      table.status,
+      table.submittedAt,
+    ),
+  ],
 );
 
 export const financialLedger = pgTable(
@@ -91,17 +114,14 @@ export const financialLedger = pgTable(
     shippingCompanyId: integer("shipping_company_id").references(() => users.id, {
       onDelete: "set null",
     }),
-    settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
-      onDelete: "set null",
-    }),
     /**
-     * How many settlement periods have closed with this row deliberately left out because its
-     * collection was not approved yet. One carry is allowed: a second close refuses while the row
-     * is still unapproved, so a company has at most two periods to hand the cash over.
+     * The claim that settled this row, set when the admin accepts it. NULL means the row is still
+     * outstanding for its shipping company. Every row of one claim carries the same id.
      */
-    carryCount: integer("carry_count").notNull().default(0),
-    /** When the row was last carried, for the admin screen. */
-    carriedAt: timestamp("carried_at", { withTimezone: true }),
+    commissionClaimId: integer("commission_claim_id").references(
+      () => shippingCompanyCommissionClaims.id,
+      { onDelete: "set null" },
+    ),
     accountScope: varchar("account_scope", { length: 30 }).notNull(),
     entryType: varchar("entry_type", { length: 40 }).notNull(),
     amountPiasters: integer("amount_piasters").notNull(),
@@ -109,7 +129,7 @@ export const financialLedger = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index("financial_ledger_settlement_created_idx").on(table.settlementId, table.createdAt),
+    index("financial_ledger_claim_created_idx").on(table.commissionClaimId, table.createdAt),
     index("financial_ledger_shipping_company_idx").on(table.shippingCompanyId, table.createdAt),
   ],
 );

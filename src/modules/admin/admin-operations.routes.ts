@@ -1,20 +1,17 @@
 import bcrypt from "bcryptjs";
 import { alias } from "drizzle-orm/pg-core";
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import {
-  LEDGER_ENTRY_TYPES,
+  GOODS_TAKEN_STOP_STATUSES,
   PARENT_ORDER_STATUSES,
-  SETTLEMENT_CLOSE_ADVISORY_LOCK_ID,
   STORE_STAFF_ROLES,
   USER_ROLES,
-  WEEKLY_SETTLEMENT_ENTRY_TYPES,
 } from "../../config/constants.ts";
-import { db, type DbOrTx } from "../../db/index.ts";
+import { db } from "../../db/index.ts";
 import {
   driverProfiles,
-  financialLedger,
   orderIssues,
   orderStops,
   parentOrders,
@@ -23,7 +20,6 @@ import {
   stores,
   storeUsers,
   users,
-  weeklySettlements,
 } from "../../db/schema/index.ts";
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
@@ -36,17 +32,24 @@ import {
 } from "../../services/order-lifecycle.service.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { createShippingCompanyBody } from "../shipping-company/shipping-company.schema.ts";
-import { approveOrderCollection } from "../shipping-company/shipping-company.service.ts";
+import {
+  acceptCommissionClaim,
+  getClaimDetail,
+  getCommissionOverview,
+  listClaims,
+  rejectCommissionClaim,
+} from "../../services/commission-claims.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
   adminOrdersQuerySchema,
   banCustomerBody,
-  closeSettlementBody,
   codBlockBody,
   createStoreBody,
   productCommissionBody,
   reassignDriverBody,
+  adminClaimListQuery,
+  rejectClaimBody,
   returnsQuerySchema,
   settlementRangeQuery,
   updateIssueBody,
@@ -54,264 +57,6 @@ import {
 } from "./admin.schema.ts";
 
 export const adminOperationsRouter = Router();
-
-async function findOverlappingSettlement(executor: DbOrTx, from: Date, to: Date) {
-  const [existing] = await executor
-    .select()
-    .from(weeklySettlements)
-    .where(and(lt(weeklySettlements.periodStart, to), gt(weeklySettlements.periodEnd, from)))
-    .orderBy(asc(weeklySettlements.periodStart))
-    .limit(1);
-
-  if (!existing) {
-    return null;
-  }
-
-  const isExactMatch =
-    existing.periodStart.getTime() === from.getTime() &&
-    existing.periodEnd.getTime() === to.getTime();
-
-  return {
-    type: isExactMatch
-      ? ("SETTLEMENT_ALREADY_CLOSED" as const)
-      : ("SETTLEMENT_PERIOD_OVERLAP" as const),
-    existingSettlement: existing,
-  };
-}
-
-async function findUnsettledGapBefore(executor: DbOrTx, from: Date) {
-  const [oldest] = await executor
-    .select({ createdAt: financialLedger.createdAt })
-    .from(financialLedger)
-    .where(
-      and(
-        isNull(financialLedger.settlementId),
-        lt(financialLedger.createdAt, from),
-        // A carried row is older than the period on purpose, it is not a gap.
-        eq(financialLedger.carryCount, 0),
-        inArray(financialLedger.entryType, [...WEEKLY_SETTLEMENT_ENTRY_TYPES]),
-      ),
-    )
-    .orderBy(asc(financialLedger.createdAt))
-    .limit(1);
-
-  if (!oldest) {
-    return null;
-  }
-
-  return {
-    type: "UNSETTLED_ENTRIES_BEFORE_FROM" as const,
-    oldestUnsettledAt: oldest.createdAt,
-  };
-}
-
-/**
- * Ledger rows a close can see: unsettled, in the settlement entry types, created before the period
- * ends, and either created inside the period or carried here from an earlier one. Carried rows keep
- * their original created_at, so the carry flag is what brings them back.
- */
-function settlementCandidateFilter(from: Date, to: Date) {
-  return and(
-    isNull(financialLedger.settlementId),
-    lt(financialLedger.createdAt, to),
-    or(gte(financialLedger.createdAt, from), gt(financialLedger.carryCount, 0)),
-    inArray(financialLedger.entryType, [...WEEKLY_SETTLEMENT_ENTRY_TYPES]),
-  );
-}
-
-/**
- * Ids first, then the joined detail: Postgres refuses FOR UPDATE on the nullable side of an outer
- * join, so the lock is taken on financial_ledger alone.
- */
-async function selectSettlementCandidateIds(
-  executor: DbOrTx,
-  from: Date,
-  to: Date,
-  forUpdate = false,
-) {
-  const query = executor
-    .select({ id: financialLedger.id })
-    .from(financialLedger)
-    .where(settlementCandidateFilter(from, to))
-    .orderBy(asc(financialLedger.id));
-
-  const rows = forUpdate ? await query.for("update") : await query;
-  return rows.map((row) => row.id);
-}
-
-interface SettlementCandidate {
-  id: number;
-  parentOrderId: number | null;
-  entryType: string;
-  amountPiasters: number;
-  shippingCompanyId: number | null;
-  carryCount: number;
-  carriedAt: Date | null;
-  collectionApprovedAt: Date | null;
-  orderNumber: string | null;
-  deliveredAt: Date | null;
-  companyName: string | null;
-}
-
-async function loadSettlementCandidates(
-  executor: DbOrTx,
-  ids: number[],
-): Promise<SettlementCandidate[]> {
-  if (ids.length === 0) {
-    return [];
-  }
-  return executor
-    .select({
-      id: financialLedger.id,
-      parentOrderId: financialLedger.parentOrderId,
-      entryType: financialLedger.entryType,
-      amountPiasters: financialLedger.amountPiasters,
-      shippingCompanyId: financialLedger.shippingCompanyId,
-      carryCount: financialLedger.carryCount,
-      carriedAt: financialLedger.carriedAt,
-      collectionApprovedAt: parentOrders.collectionApprovedAt,
-      orderNumber: parentOrders.orderNumber,
-      deliveredAt: parentOrders.deliveredAt,
-      companyName: users.companyName,
-    })
-    .from(financialLedger)
-    .leftJoin(parentOrders, eq(financialLedger.parentOrderId, parentOrders.id))
-    .leftJoin(users, eq(financialLedger.shippingCompanyId, users.id))
-    .where(inArray(financialLedger.id, ids))
-    .orderBy(asc(financialLedger.id));
-}
-
-/**
- * Commission earned by a shipping company's delivery only counts once the admin approved that
- * company's collection: until then the cash has not been handed over, so the books must not say it
- * has. Commission with no company behind it (deliveries made before companies existed, or by a
- * driver who belongs to none) has nobody to hand cash over, so it settles as before.
- */
-function candidateNeedsApproval(row: SettlementCandidate) {
-  return (
-    row.entryType === LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED && row.shippingCompanyId !== null
-  );
-}
-
-function classifySettlementCandidates(rows: SettlementCandidate[]) {
-  const settleable: SettlementCandidate[] = [];
-  const carriedForward: SettlementCandidate[] = [];
-  const blocked: SettlementCandidate[] = [];
-
-  for (const row of rows) {
-    if (!candidateNeedsApproval(row) || row.collectionApprovedAt !== null) {
-      settleable.push(row);
-      continue;
-    }
-    if (row.carryCount === 0) {
-      carriedForward.push(row);
-    } else {
-      blocked.push(row);
-    }
-  }
-
-  return { settleable, carriedForward, blocked };
-}
-
-function describeHeldCandidates(rows: SettlementCandidate[]) {
-  return {
-    count: rows.length,
-    commissionPiasters: rows.reduce((sum, row) => sum + row.amountPiasters, 0),
-    orders: rows.map((row) => ({
-      parentOrderId: row.parentOrderId,
-      orderNumber: row.orderNumber,
-      companyId: row.shippingCompanyId,
-      companyName: row.companyName,
-      commissionPiasters: row.amountPiasters,
-      deliveredAt: row.deliveredAt,
-      carriedAt: row.carriedAt,
-    })),
-  };
-}
-
-async function aggregateSettlementMetrics(
-  executor: DbOrTx,
-  from: Date,
-  to: Date,
-  rows: Array<{
-    id: number;
-    parentOrderId: number | null;
-    entryType: string;
-    amountPiasters: number;
-  }>,
-) {
-  const byType = new Map<string, number>();
-  const distinctOrderIdSet = new Set<number>();
-
-  for (const row of rows) {
-    byType.set(row.entryType, (byType.get(row.entryType) ?? 0) + row.amountPiasters);
-    if (row.entryType === LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED && row.parentOrderId !== null) {
-      distinctOrderIdSet.add(row.parentOrderId);
-    }
-  }
-
-  const distinctOrderIds = [...distinctOrderIdSet];
-  let totalOrdersCount = 0;
-  let totalGrossSalesPiasters = 0;
-
-  if (distinctOrderIds.length > 0) {
-    const [orderStats] = await executor
-      .select({
-        ordersCount: sql<number>`count(*)::int`,
-        grossSalesPiasters: sql<string>`coalesce(sum(${parentOrders.subtotalPiasters}), 0)::bigint`,
-      })
-      .from(parentOrders)
-      .where(inArray(parentOrders.id, distinctOrderIds));
-
-    totalOrdersCount = orderStats?.ordersCount ?? 0;
-    totalGrossSalesPiasters = Number(orderStats?.grossSalesPiasters ?? 0);
-  }
-
-  const commissionAccrued = byType.get(LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED) ?? 0;
-  const totalCustomerDebtCollectedPiasters =
-    byType.get(LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED) ?? 0;
-  // The delivery fee is the shipping company's revenue, not the platform's, so it never enters here.
-  const netDueToPlatformPiasters = commissionAccrued + totalCustomerDebtCollectedPiasters;
-
-  return {
-    periodStart: from,
-    periodEnd: to,
-    totalOrdersCount,
-    totalGrossSalesPiasters,
-    totalPlatformCommissionPiasters: commissionAccrued,
-    totalCustomerDebtCollectedPiasters,
-    netDueToPlatformPiasters,
-  };
-}
-
-async function computeSettlementPreview(from: Date, to: Date) {
-  const [overlap, unsettledGap, candidateIds] = await Promise.all([
-    findOverlappingSettlement(db, from, to),
-    findUnsettledGapBefore(db, from),
-    selectSettlementCandidateIds(db, from, to),
-  ]);
-
-  const candidates = await loadSettlementCandidates(db, candidateIds);
-  const { settleable, carriedForward, blocked } = classifySettlementCandidates(candidates);
-  const summary = await aggregateSettlementMetrics(db, from, to, settleable);
-  const periodNotEnded = to.getTime() > Date.now();
-  const hasUnsettledEntries = settleable.length > 0;
-  const canClose =
-    !periodNotEnded && !overlap && !unsettledGap && hasUnsettledEntries && blocked.length === 0;
-
-  return {
-    ...summary,
-    hasUnsettledEntries,
-    periodNotEnded,
-    conflict: overlap,
-    unsettledGap,
-    // What a close would leave out and push into the next period, and what is already carried and
-    // still unapproved, which blocks the close.
-    carriedForward: describeHeldCandidates(carriedForward),
-    blocked: describeHeldCandidates(blocked),
-    canClose,
-  };
-}
 
 adminOperationsRouter.post(
   "/stores",
@@ -578,23 +323,6 @@ adminOperationsRouter.get(
   },
 );
 
-adminOperationsRouter.patch(
-  "/orders/:id/approve-collection",
-  requireRoles(USER_ROLES.ADMIN),
-  validate({ params: adminIdParam }),
-  async (req, res) => {
-    const order = await approveOrderCollection(req.user!.id, Number(req.params.id));
-    res.json({
-      order: {
-        id: order.id,
-        orderNumber: order.orderNumber,
-        collectionConfirmedAt: order.collectionConfirmedAt,
-        collectionApprovedAt: order.collectionApprovedAt,
-      },
-    });
-  },
-);
-
 adminOperationsRouter.post(
   "/orders/:id/reassign-driver",
   validate({ params: adminIdParam, body: reassignDriverBody }),
@@ -611,6 +339,22 @@ adminOperationsRouter.post(
     const updated = await db.transaction(async (tx) => {
       const [order] = await tx.select().from(parentOrders).where(eq(parentOrders.id, orderId)).for("update");
       if (!order) throw notFound("Order not found");
+      const stops = await tx
+        .select({ id: orderStops.id, status: orderStops.status })
+        .from(orderStops)
+        .where(eq(orderStops.parentOrderId, orderId));
+
+      // Checked before the stage, so an order already carrying goods always says why rather than
+      // falling back to a generic stage error. Same rule as the company side.
+      if (
+        stops.some((stop) => (GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(stop.status))
+      ) {
+        throw conflict(
+          "The driver has already taken goods from a store, so this order cannot be reassigned",
+          "GOODS_ALREADY_PICKED_UP",
+        );
+      }
+
       if (
         ![
           PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
@@ -621,10 +365,6 @@ adminOperationsRouter.post(
         throw badRequest("Driver cannot be reassigned in this order stage", "INVALID_ORDER_STATE");
       }
 
-      const stops = await tx
-        .select({ id: orderStops.id })
-        .from(orderStops)
-        .where(eq(orderStops.parentOrderId, orderId));
       const stopIds = stops.map((s) => s.id);
       await revokePendingStopPickupOtps(tx, stopIds, { onlyUnverified: true });
 
@@ -648,130 +388,73 @@ adminOperationsRouter.post(
   },
 );
 
+/**
+ * The review queue. Defaults to what is waiting, because that is the only thing the admin acts on.
+ */
 adminOperationsRouter.get(
-  "/settlements/preview",
-  validate({ query: settlementRangeQuery }),
+  "/commission/claims",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ query: adminClaimListQuery }),
   async (req, res) => {
-    const { from, to } = req.validatedQuery as z.infer<typeof settlementRangeQuery>;
-    res.json({ preview: await computeSettlementPreview(from, to) });
+    const query = req.validatedQuery as z.infer<typeof adminClaimListQuery>;
+    res.json(await listClaims(query));
   },
 );
 
-adminOperationsRouter.post(
-  "/settlements/close",
+/**
+ * One claim with the ledger rows it covers, so the figure can be checked against the orders before
+ * it is accepted.
+ */
+adminOperationsRouter.get(
+  "/commission/claims/:id",
   requireRoles(USER_ROLES.ADMIN),
-  validate({ body: closeSettlementBody }),
+  validate({ params: adminIdParam }),
   async (req, res) => {
-    const { from, to, notes } = req.body as z.infer<typeof closeSettlementBody>;
-    if (to.getTime() > Date.now()) {
-      throw badRequest(
-        "Cannot close a settlement period that has not ended yet",
-        "SETTLEMENT_PERIOD_NOT_ENDED",
-      );
-    }
+    res.json(await getClaimDetail(Number(req.params.id)));
+  },
+);
 
-    const closed = await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(${SETTLEMENT_CLOSE_ADVISORY_LOCK_ID}::bigint)`,
-      );
+/**
+ * Accepting means the money actually arrived. The covered rows are recomputed and must still match
+ * the claim, otherwise the claim is stale and the company submits a new one.
+ */
+adminOperationsRouter.patch(
+  "/commission/claims/:id/accept",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const claim = await acceptCommissionClaim(Number(req.params.id), req.user!.id);
+    res.json({ claim });
+  },
+);
 
-      const overlap = await findOverlappingSettlement(tx, from, to);
-      if (overlap) {
-        if (overlap.type === "SETTLEMENT_ALREADY_CLOSED") {
-          throw conflict("Settlement period has already been closed", "SETTLEMENT_ALREADY_CLOSED", {
-            settlement: overlap.existingSettlement,
-          });
-        }
-        throw conflict(
-          "Settlement period overlaps an existing settlement",
-          "SETTLEMENT_PERIOD_OVERLAP",
-          { conflictingSettlement: overlap.existingSettlement },
-        );
-      }
+/**
+ * Rejecting means it did not arrive. Nothing settles, the amount stays outstanding for the company,
+ * and the reason travels with the rejection so the company knows what to fix.
+ */
+adminOperationsRouter.patch(
+  "/commission/claims/:id/reject",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: rejectClaimBody }),
+  async (req, res) => {
+    const { reason } = req.body as z.infer<typeof rejectClaimBody>;
+    const claim = await rejectCommissionClaim(Number(req.params.id), req.user!.id, reason);
+    res.json({ claim });
+  },
+);
 
-      const gap = await findUnsettledGapBefore(tx, from);
-      if (gap) {
-        throw conflict(
-          "Unsettled ledger entries exist before the requested period start",
-          "UNSETTLED_ENTRIES_BEFORE_FROM",
-          { oldestUnsettledAt: gap.oldestUnsettledAt.toISOString() },
-        );
-      }
-
-      const lockedIds = await selectSettlementCandidateIds(tx, from, to, true);
-      const candidates = await loadSettlementCandidates(tx, lockedIds);
-      const { settleable, carriedForward, blocked } = classifySettlementCandidates(candidates);
-
-      // Already carried once and still unapproved: refuse and name the orders, so the admin knows
-      // exactly which company owes the cash. Nothing is written.
-      if (blocked.length > 0) {
-        throw conflict(
-          "Some commissions were already carried once and their collections are still unapproved",
-          "SETTLEMENT_UNAPPROVED_COLLECTIONS_CARRIED",
-          describeHeldCandidates(blocked),
-        );
-      }
-
-      if (settleable.length === 0) {
-        if (carriedForward.length > 0) {
-          throw conflict(
-            "Nothing in this period has an approved collection to settle",
-            "SETTLEMENT_NOTHING_APPROVED",
-            describeHeldCandidates(carriedForward),
-          );
-        }
-        throw conflict(
-          "No unsettled ledger entries found in the requested period",
-          "NO_UNSETTLED_ENTRIES",
-        );
-      }
-
-      const summary = await aggregateSettlementMetrics(tx, from, to, settleable);
-      const [created] = await tx
-        .insert(weeklySettlements)
-        .values({
-          ...summary,
-          status: "settled",
-          settledByAdminId: req.user!.id,
-          settledAt: new Date(),
-          notes: notes ?? null,
-        })
-        .returning();
-
-      const settleableIds = settleable.map((row) => row.id);
-      const updatedRows = await tx
-        .update(financialLedger)
-        .set({ settlementId: created.id })
-        .where(and(inArray(financialLedger.id, settleableIds), isNull(financialLedger.settlementId)))
-        .returning({ id: financialLedger.id });
-
-      if (updatedRows.length !== settleableIds.length) {
-        throw new Error(
-          `Settlement ledger update mismatch: expected ${settleableIds.length}, updated ${updatedRows.length}`,
-        );
-      }
-
-      // Mark what this close left out. The next close picks these up by carry_count, and refuses
-      // if they are still unapproved by then.
-      if (carriedForward.length > 0) {
-        await tx
-          .update(financialLedger)
-          .set({
-            carryCount: sql`${financialLedger.carryCount} + 1`,
-            carriedAt: new Date(),
-          })
-          .where(
-            inArray(
-              financialLedger.id,
-              carriedForward.map((row) => row.id),
-            ),
-          );
-      }
-
-      return { settlement: created, carriedForward: describeHeldCandidates(carriedForward) };
-    });
-
-    res.status(201).json(closed);
+/**
+ * What every company owes right now, how old it is, what is waiting for review, and what was
+ * accepted inside the range. This replaces the old settlement preview: the admin no longer closes a
+ * period, each company settles its own balance and the admin accepts or rejects the claim.
+ */
+adminOperationsRouter.get(
+  "/commission/overview",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ query: settlementRangeQuery }),
+  async (req, res) => {
+    const { from, to } = req.validatedQuery as z.infer<typeof settlementRangeQuery>;
+    res.json({ overview: await getCommissionOverview(from, to) });
   },
 );
 

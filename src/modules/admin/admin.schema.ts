@@ -127,14 +127,17 @@ export const settlementRangeQuery = settlementRangeBase.refine(
   { message: "'from' must be strictly before 'to'", path: ["to"] },
 );
 
-export const closeSettlementBody = settlementRangeBase
-  .extend({
-    notes: z.string().max(500).optional(),
-  })
-  .refine((data) => data.from.getTime() < data.to.getTime(), {
-    message: "'from' must be strictly before 'to'",
-    path: ["to"],
-  });
+export const adminClaimListQuery = z.object({
+  status: z.enum(["pending", "accepted", "rejected"]).optional(),
+  companyId: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+/** The admin says why the money did not arrive, and the company reads it before resubmitting. */
+export const rejectClaimBody = z.object({
+  reason: z.string().trim().min(3).max(300),
+});
 
 export const updateIssueBody = z.object({
   status: z.enum([
