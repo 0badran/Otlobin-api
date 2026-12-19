@@ -1,5 +1,4 @@
 import {
-  AUTO_RESOLUTION_MODES,
   DISCOUNT_TYPES,
   type AutoResolutionMode,
   type DiscountType,
@@ -136,39 +135,6 @@ export function computeDeliveryFees(
     extraStopsFeePiasters,
     totalDeliveryFeePiasters: baseDeliveryFeePiasters + extraStopsFeePiasters,
   };
-}
-
-export interface AutoResolutionInput {
-  originalSubtotalPiasters: number;
-  remainingSubtotalPiasters: number;
-  deliveryFeePiasters: number;
-  droppedStoreCount: number;
-  activeRemainingStopsCount: number;
-  autoProceedMinRatioPercent: number;
-  requireManualConfirmOnStoreDrop: boolean;
-}
-
-/**
- * Determines whether a stalled order should auto-proceed or safely auto-cancel
- * when the customer's 5-minute decision window expires without a response.
- */
-export function determineAutoResolutionMode(input: AutoResolutionInput): AutoResolutionMode {
-  if (input.activeRemainingStopsCount <= 0 || input.remainingSubtotalPiasters <= 0) {
-    return AUTO_RESOLUTION_MODES.AUTO_CANCEL;
-  }
-  if (input.requireManualConfirmOnStoreDrop && input.droppedStoreCount > 0) {
-    return AUTO_RESOLUTION_MODES.AUTO_CANCEL;
-  }
-  if (
-    input.remainingSubtotalPiasters * 100 <
-    input.originalSubtotalPiasters * input.autoProceedMinRatioPercent
-  ) {
-    return AUTO_RESOLUTION_MODES.AUTO_CANCEL;
-  }
-  if (input.remainingSubtotalPiasters < input.deliveryFeePiasters) {
-    return AUTO_RESOLUTION_MODES.AUTO_CANCEL;
-  }
-  return AUTO_RESOLUTION_MODES.AUTO_PROCEED;
 }
 
 export interface StopLineInput {

@@ -24,14 +24,14 @@ export const platformSettings = pgTable("platform_settings", {
   extraStoreFeePiasters: integer("extra_store_fee_piasters").notNull().default(1000),
   maxStoresPerOrder: integer("max_stores_per_order").notNull().default(4),
   fallbackCommissionBps: integer("fallback_commission_bps").notNull().default(1000),
-  storeSlaMinutes: integer("store_sla_minutes").notNull().default(5),
-  customerDecisionMinutes: integer("customer_decision_minutes").notNull().default(5),
+  /** How long a store has to answer a stop before the stop counts as rejected. */
+  storeSlaMinutes: integer("store_sla_minutes").notNull().default(3),
+  /** How long the customer has to answer one item decision before it refunds itself. */
+  substitutionDecisionMinutes: integer("substitution_decision_minutes").notNull().default(10),
+  /** How many stores one slot of an order may be moved through before the part is dropped. */
+  storeReplacementAttempts: integer("store_replacement_attempts").notNull().default(2),
   /** Minutes after a driver is given an order before his company is told he has collected nothing. */
   driverPickupNudgeMinutes: integer("driver_pickup_nudge_minutes").notNull().default(20),
-  autoProceedMinRatioPercent: integer("auto_proceed_min_ratio_percent").notNull().default(70),
-  requireManualConfirmOnStoreDrop: boolean("require_manual_confirm_on_store_drop")
-    .notNull()
-    .default(true),
   geofenceSoftMeters: integer("geofence_soft_meters").notNull().default(200),
   geofenceHardMeters: integer("geofence_hard_meters").notNull().default(3000),
   autoBanFailedCodThreshold: integer("auto_ban_failed_cod_threshold").notNull().default(2),

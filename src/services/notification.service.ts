@@ -406,36 +406,202 @@ export async function notifyOrderAvailableForDispatch(order: {
   });
 }
 
-export async function notifyCustomerActionRequired(input: {
+export async function notifyCustomerItemDecisionRequired(input: {
   customerId: number;
-  previousStatus: string;
   parentOrderId: number;
+  orderNumber: string;
   stopId: number;
-  reason: "shortage" | "rejected" | "timed_out";
-  autoResolutionMode: string | null;
-  expiresAt: Date | null;
-  title: string;
-  body: string;
+  substitutionId: number;
+  itemName: string;
+  storeName: string;
+  substituteName: string;
+  substituteUnitPricePiasters: number;
+  originalUnitPricePiasters: number;
+  expiresAt: Date;
 }): Promise<void> {
-  const eventName =
-    input.previousStatus === PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION
-      ? "order:customer_action_updated"
-      : "order:customer_action_required";
-
   await emitAndPushToUser(
     input.customerId,
-    eventName,
+    "order:item_decision_required",
     {
       parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
       stopId: input.stopId,
-      reason: input.reason,
-      autoResolutionMode: input.autoResolutionMode,
+      substitutionId: input.substitutionId,
+      itemName: input.itemName,
+      storeName: input.storeName,
+      substituteName: input.substituteName,
+      substituteUnitPricePiasters: input.substituteUnitPricePiasters,
+      originalUnitPricePiasters: input.originalUnitPricePiasters,
+      options: ["substitute", "refund"],
       expiresAt: input.expiresAt,
     },
     {
-      title: input.title,
-      body: input.body,
+      title: "Otlob In - صنف غير متوفر",
+      body: `الصنف ${input.itemName} غير متوفر في ${input.storeName}. البديل ${input.substituteName} بـ ${input.substituteUnitPricePiasters / 100} ج.م، أو استرداد القيمة خلال 10 دقائق.`,
       highPrioritySound: true,
     },
   );
+}
+
+/** The answer to one item, or its window closing: the customer is told what it cost him. */
+export async function notifyCustomerItemDecisionResolved(input: {
+  customerId: number;
+  parentOrderId: number;
+  orderNumber: string;
+  itemName: string;
+  outcome: "substituted" | "refunded";
+  chargedUnitPricePiasters: number;
+  quantity: number;
+}): Promise<void> {
+  const total = (input.chargedUnitPricePiasters * input.quantity) / 100;
+  await emitAndPushToUser(
+    input.customerId,
+    "order:item_decision_resolved",
+    {
+      parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
+      itemName: input.itemName,
+      outcome: input.outcome,
+      chargedUnitPricePiasters: input.chargedUnitPricePiasters,
+      quantity: input.quantity,
+    },
+    {
+      title: "Otlob In",
+      body:
+        input.outcome === "substituted"
+          ? `تم استبدال ${input.itemName} في طلبك ${input.orderNumber} بقيمة ${total} ج.م`
+          : `تم استرداد قيمة ${input.itemName} من طلبك ${input.orderNumber}`,
+    },
+  );
+}
+
+/** The store changed. No question, no buttons: the same items from another store at the same bill. */
+export async function notifyCustomerStoreChanged(input: {
+  customerId: number;
+  parentOrderId: number;
+  orderNumber: string;
+  oldStoreName: string;
+  newStoreName: string;
+}): Promise<void> {
+  await emitAndPushToUser(
+    input.customerId,
+    "order:store_changed",
+    {
+      parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
+      oldStoreName: input.oldStoreName,
+      newStoreName: input.newStoreName,
+    },
+    {
+      title: "Otlob In - تم تغيير المحل",
+      body: `تم استبدال محل ${input.oldStoreName} بمحل ${input.newStoreName} لنفس الأصناف وبنفس القيمة في طلبك ${input.orderNumber}.`,
+    },
+  );
+}
+
+/** One store's part came off the order and its value came off the bill. Still no question. */
+export async function notifyCustomerStoreRemoved(input: {
+  customerId: number;
+  parentOrderId: number;
+  orderNumber: string;
+  storeName: string;
+  totalCustomerDuePiasters: number;
+}): Promise<void> {
+  await emitAndPushToUser(
+    input.customerId,
+    "order:store_removed",
+    {
+      parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
+      storeName: input.storeName,
+      totalCustomerDuePiasters: input.totalCustomerDuePiasters,
+    },
+    {
+      title: "Otlob In - تحديث على طلبك",
+      body: `لم نتمكن من توفير أصناف محل ${input.storeName}؛ تم استبعادها من طلبك واسترداد قيمتها. إجمالي طلبك الآن ${input.totalCustomerDuePiasters / 100} ج.م.`,
+    },
+  );
+}
+
+export interface StopRejectionAnnouncement {
+  order: {
+    id: number;
+    customerId: number;
+    orderNumber: string;
+    stopsCount: number;
+    totalDriverPayStoresPiasters: number;
+    totalCustomerDuePiasters: number;
+    addressSnapshot: AddressSnapshot | null;
+  };
+  newStatus: string;
+  oldStoreName: string;
+  replacement: {
+    newStopId: number;
+    storeId: number;
+    storeName: string;
+    stopCode: string;
+    slaDeadlineAt: Date;
+  } | null;
+  orderCancelled: boolean;
+}
+
+/**
+ * Tells everyone who needs to know that a stop left the order: the store that took it over, and the
+ * customer, who is told what changed and is never asked about it.
+ */
+export async function announceStopRejection(rejection: StopRejectionAnnouncement): Promise<void> {
+  if (rejection.replacement) {
+    await notifyStoreNewStop(
+      rejection.replacement.storeId,
+      {
+        parentOrderId: rejection.order.id,
+        orderNumber: rejection.order.orderNumber,
+        stopId: rejection.replacement.newStopId,
+        stopCode: rejection.replacement.stopCode,
+        slaDeadlineAt: rejection.replacement.slaDeadlineAt,
+      },
+      "Otlob In - طلب بديل جديد",
+    );
+    await notifyCustomerStoreChanged({
+      customerId: rejection.order.customerId,
+      parentOrderId: rejection.order.id,
+      orderNumber: rejection.order.orderNumber,
+      oldStoreName: rejection.oldStoreName,
+      newStoreName: rejection.replacement.storeName,
+    });
+  } else if (rejection.orderCancelled) {
+    await emitAndPushToUser(
+      rejection.order.customerId,
+      "order:cancelled",
+      { parentOrderId: rejection.order.id, status: rejection.newStatus },
+      {
+        title: "Otlob In - تم إلغاء الطلب",
+        body: `لم يتمكن أي محل من توفير طلبك ${rejection.order.orderNumber}؛ تم إلغاء الطلب.`,
+      },
+    );
+  } else {
+    await notifyCustomerStoreRemoved({
+      customerId: rejection.order.customerId,
+      parentOrderId: rejection.order.id,
+      orderNumber: rejection.order.orderNumber,
+      storeName: rejection.oldStoreName,
+      totalCustomerDuePiasters: rejection.order.totalCustomerDuePiasters,
+    });
+  }
+
+  if (rejection.newStatus === PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
+    await notifyOrderAvailableForDispatch({
+      id: rejection.order.id,
+      orderNumber: rejection.order.orderNumber,
+      stopsCount: rejection.order.stopsCount,
+      totalDriverPayStoresPiasters: rejection.order.totalDriverPayStoresPiasters,
+      addressSnapshot: rejection.order.addressSnapshot,
+    });
+    await emitAndPushToUser(
+      rejection.order.customerId,
+      "order:status_changed",
+      { parentOrderId: rejection.order.id, status: rejection.newStatus },
+      { title: "Otlob In", body: `تم تأكيد طلبك ${rejection.order.orderNumber} وجاري تجهيزه` },
+    );
+  }
 }

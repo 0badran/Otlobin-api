@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  AUTO_RESOLUTION_MODES,
   DISCOUNT_TYPES,
   MANUAL_STORE_OVERRIDES,
 } from "../../src/config/constants.ts";
@@ -14,7 +13,6 @@ import {
   computeCommissionPiasters,
   computeDeliveryFees,
   computeDiscountedUnitPrice,
-  determineAutoResolutionMode,
   resolveCommissionBps,
 } from "../../src/services/pricing.service.ts";
 import { isStoreCurrentlyOpen } from "../../src/services/store-hours.service.ts";
@@ -143,32 +141,6 @@ test("Driver assignment brief carries every store, its amount and the order tota
   assert.ok(announcement.body.includes("493.86"));
   // The push carries this as a data string, so the worst case (four stores) has to fit.
   assert.ok(JSON.stringify(announcement.payload).length < 4096);
-});
-
-test("Smart Auto-Proceed vs Auto-Cancel decision logic", () => {
-  // Major drop: supermarket (350 EGP) dropped leaving bakery (15 EGP) with 40 EGP delivery -> Auto-Cancel
-  const majorDrop = determineAutoResolutionMode({
-    originalSubtotalPiasters: 36500,
-    remainingSubtotalPiasters: 1500,
-    deliveryFeePiasters: 4000,
-    droppedStoreCount: 1,
-    activeRemainingStopsCount: 1,
-    autoProceedMinRatioPercent: 70,
-    requireManualConfirmOnStoreDrop: true,
-  });
-  assert.equal(majorDrop, AUTO_RESOLUTION_MODES.AUTO_CANCEL);
-
-  // Minor shortage inside same store (>=70% remaining and >= delivery fee) -> Auto-Proceed
-  const minorShortage = determineAutoResolutionMode({
-    originalSubtotalPiasters: 20000,
-    remainingSubtotalPiasters: 18000,
-    deliveryFeePiasters: 1500,
-    droppedStoreCount: 0,
-    activeRemainingStopsCount: 1,
-    autoProceedMinRatioPercent: 70,
-    requireManualConfirmOnStoreDrop: true,
-  });
-  assert.equal(minorShortage, AUTO_RESOLUTION_MODES.AUTO_PROCEED);
 });
 
 test("Store working hours in Africa/Cairo including cross-midnight and manual overrides", () => {

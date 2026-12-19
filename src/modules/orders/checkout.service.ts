@@ -1,15 +1,23 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import {
+  GOODS_TAKEN_STOP_STATUSES,
+  LEDGER_ENTRY_TYPES,
   PARENT_ORDER_STATUSES,
+  STOP_CANCEL_REASONS,
   STOP_STATUSES,
+  SUBSTITUTION_DECISION_STATUSES,
+  SUBSTITUTION_PREFERENCES,
   USER_ROLES,
+  type SubstitutionPreference,
 } from "../../config/constants.ts";
-import { db } from "../../db/index.ts";
+import { db, type DbTransaction } from "../../db/index.ts";
 import {
   addresses,
   cartItems,
   deliveryAreas,
   deliveryZones,
+  financialLedger,
+  orderItemSubstitutions,
   orderItems,
   orderStatusHistory,
   orderStops,
@@ -30,11 +38,16 @@ import {
   isStopDropped,
   NON_CANCELLABLE_PARENT_STATUSES,
   revokePendingStopPickupOtps,
+  syncParentOrderTotalsAndState,
 } from "../../services/order-lifecycle.service.ts";
-import { badRequest, forbidden } from "../../utils/errors.ts";
+import { badRequest, conflict, forbidden, notFound } from "../../utils/errors.ts";
 import { formatStopCode, generateOrderNumber } from "../../utils/order-code.ts";
 
-export async function checkoutCustomerOrder(customerId: number, addressId: number) {
+export async function checkoutCustomerOrder(
+  customerId: number,
+  addressId: number,
+  substitutionPreference: SubstitutionPreference = SUBSTITUTION_PREFERENCES.ASK,
+) {
   const created = await db.transaction(async (tx) => {
     // Row lock prevents concurrent checkouts from booking the same unpaidDebtPiasters twice.
     const [lockedCustomer] = await tx
@@ -123,6 +136,7 @@ export async function checkoutCustomerOrder(customerId: number, addressId: numbe
           lng: addrRow.address.lng,
         },
         status: PARENT_ORDER_STATUSES.AWAITING_STORES,
+        substitutionPreference,
         stopsCount: preview.stopsCount,
         originalSubtotalPiasters: preview.subtotalPiasters,
         subtotalPiasters: preview.subtotalPiasters,
@@ -227,7 +241,18 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       ? await db.select().from(orderItems).where(inArray(orderItems.orderStopId, stopIds))
       : [];
 
-  const pendingActionStops = stopRows.filter((s) => s.stop.customerResolutionPending);
+  const pendingDecisions =
+    stopIds.length > 0
+      ? await db
+          .select()
+          .from(orderItemSubstitutions)
+          .where(
+            and(
+              inArray(orderItemSubstitutions.orderStopId, stopIds),
+              eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
+            ),
+          )
+      : [];
 
   return {
     order: {
@@ -235,21 +260,183 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       displayStatus: getCustomerDisplayStatus(order.status),
       canSelfCancel: isOrderSelfCancellable(order),
     },
-    customerActionPrompt:
-      order.status === PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION
-        ? {
-            expiresAt: order.customerDecisionExpiresAt,
-            autoResolutionMode: order.autoResolutionMode,
-            options: ["continue", "replace_store", "cancel"],
-            affectedStopIds: pendingActionStops.map((s) => s.stop.id),
-          }
-        : null,
+    /**
+     * The only questions a shortage asks, one per item, each with two answers. They never hold the
+     * order up, and they close themselves when the store hands the goods over.
+     */
+    pendingItemDecisions: pendingDecisions.map((row) => {
+      const item = items.find((i) => i.id === row.orderItemId);
+      return {
+        substitutionId: row.id,
+        orderStopId: row.orderStopId,
+        orderItemId: row.orderItemId,
+        itemName: item?.productNameSnapshot ?? "",
+        substituteName: row.substituteNameSnapshot,
+        substituteUnitPricePiasters: row.substituteUnitPricePiasters,
+        originalUnitPricePiasters: row.originalUnitPricePiasters,
+        expiresAt: row.expiresAt,
+        options: ["substitute", "refund"],
+      };
+    }),
     stops: stopRows.map((s) => ({
       ...s.stop,
       storeName: s.storeName,
       categoryId: s.categoryId,
+      canCancel:
+        !(GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(s.stop.status) &&
+        !isStopDropped(s.stop.status) &&
+        !NON_CANCELLABLE_PARENT_STATUSES.has(order.status),
       items: items.filter((i) => i.orderStopId === s.stop.id),
     })),
+  };
+}
+
+/**
+ * A store that prepared its part of an order the customer then cancelled is still paid for what it
+ * prepared, and the platform still earns its commission on that value. No driver reaches that store,
+ * so the cash payout cannot happen at a pickup: the platform's debt to the store is recorded for an
+ * admin to settle, and the commission is accrued like any other.
+ */
+async function recordPreparedStoreCancellation(
+  tx: DbTransaction,
+  params: { order: typeof parentOrders.$inferSelect; stop: typeof orderStops.$inferSelect; now: Date },
+) {
+  const { order, stop, now } = params;
+  if (stop.subtotalPiasters <= 0) {
+    return;
+  }
+
+  const entries: Array<typeof financialLedger.$inferInsert> = [];
+
+  if (stop.commissionPiasters > 0) {
+    entries.push({
+      parentOrderId: order.id,
+      orderStopId: stop.id,
+      storeId: stop.storeId,
+      accountScope: "platform",
+      entryType: LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+      amountPiasters: stop.commissionPiasters,
+      note: `Platform commission on stop ${stop.stopCode}, prepared then cancelled`,
+    });
+  }
+
+  if (stop.driverPayStorePiasters > 0) {
+    entries.push({
+      parentOrderId: order.id,
+      orderStopId: stop.id,
+      storeId: stop.storeId,
+      accountScope: "store",
+      entryType: LEDGER_ENTRY_TYPES.STORE_PAYOUT_OWED,
+      amountPiasters: stop.driverPayStorePiasters,
+      note: `Store prepared stop ${stop.stopCode} and the order was cancelled; platform owes this`,
+    });
+  }
+
+  if (entries.length > 0) {
+    await tx.insert(financialLedger).values(entries);
+  }
+
+  await tx
+    .update(orderStops)
+    .set({ cancelReasonCode: STOP_CANCEL_REASONS.CUSTOMER, updatedAt: now })
+    .where(eq(orderStops.id, stop.id));
+}
+
+/**
+ * Cancels one store's part of an order. Allowed while that store still holds the goods: from the
+ * first pickup the driver is carrying them and the part stands. The rest of the order carries on,
+ * and the order itself only ends when this was the last part left.
+ */
+export async function cancelCustomerOrderStop(customerId: number, orderId: number, stopId: number) {
+  const result = await db.transaction(async (tx) => {
+    const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
+
+    const [stop] = await tx
+      .select()
+      .from(orderStops)
+      .where(and(eq(orderStops.id, stopId), eq(orderStops.parentOrderId, orderId)))
+      .for("update");
+    if (!stop) throw notFound("Order stop not found");
+    // The stop's own cut-off answers first, so an order already on the road still says why.
+    if ((GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(stop.status)) {
+      throw conflict(
+        "The driver already has this store's goods, so this part cannot be cancelled",
+        "GOODS_ALREADY_PICKED_UP",
+      );
+    }
+    if (NON_CANCELLABLE_PARENT_STATUSES.has(order.status)) {
+      throw badRequest("Order cannot be changed in its current status", "CANNOT_CANCEL");
+    }
+    if (isStopDropped(stop.status)) {
+      throw badRequest("This store is no longer part of the order", "STOP_ALREADY_DROPPED");
+    }
+
+    const now = new Date();
+    await tx
+      .update(orderStops)
+      .set({
+        status: STOP_STATUSES.CUSTOMER_CANCELLED,
+        customerResolutionPending: false,
+        cancelReason: "Cancelled by customer",
+        updatedAt: now,
+      })
+      .where(eq(orderStops.id, stop.id));
+
+    await recordPreparedStoreCancellation(tx, { order, stop, now });
+    await revokePendingStopPickupOtps(tx, [stop.id], { now });
+
+    // Any question still open on this store's items dies with the part it belonged to.
+    await tx
+      .update(orderItemSubstitutions)
+      .set({
+        status: SUBSTITUTION_DECISION_STATUSES.REFUNDED,
+        resolvedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(orderItemSubstitutions.orderStopId, stop.id),
+          eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
+        ),
+      );
+
+    const sync = await syncParentOrderTotalsAndState(tx, orderId, {
+      actorUserId: customerId,
+      actorRole: USER_ROLES.CUSTOMER,
+      note: `Customer cancelled the part of stop ${stop.stopCode}`,
+      cancelReason: "Customer cancelled the last store on the order",
+      now,
+    });
+
+    const [store] = await tx
+      .select({ name: stores.name })
+      .from(stores)
+      .where(eq(stores.id, stop.storeId));
+
+    return {
+      order: sync.order,
+      previousStatus: sync.previousStatus,
+      newStatus: sync.newStatus,
+      storeId: stop.storeId,
+      storeName: store?.name ?? "",
+      driverId: order.driverId,
+    };
+  });
+
+  await emitAndPushToStore(result.storeId, "store:stop_cancelled", {
+    parentOrderId: result.order.id,
+    stopId,
+  });
+  if (result.driverId) {
+    await emitAndPushToUser(result.driverId, "order:stop_cancelled", {
+      parentOrderId: result.order.id,
+      stopId,
+    });
+  }
+
+  return {
+    ...result.order,
+    displayStatus: getCustomerDisplayStatus(result.order.status),
   };
 }
 
@@ -270,7 +457,8 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
 
     const now = new Date();
     const stops = await tx.select().from(orderStops).where(eq(orderStops.parentOrderId, orderId));
-    const cancellableStopIds = stops.filter((s) => !isStopDropped(s.status)).map((s) => s.id);
+    const liveStops = stops.filter((s) => !isStopDropped(s.status));
+    const cancellableStopIds = liveStops.map((s) => s.id);
 
     if (cancellableStopIds.length > 0) {
       await tx
@@ -283,15 +471,33 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
         })
         .where(inArray(orderStops.id, cancellableStopIds));
 
+      // Stores that had already prepared their part are paid for it even though the customer
+      // walked away; the ones that had not answered earn nothing.
+      for (const stop of liveStops) {
+        await recordPreparedStoreCancellation(tx, { order, stop, now });
+      }
+
       await revokePendingStopPickupOtps(tx, cancellableStopIds, { now });
+
+      await tx
+        .update(orderItemSubstitutions)
+        .set({
+          status: SUBSTITUTION_DECISION_STATUSES.REFUNDED,
+          resolvedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(orderItemSubstitutions.parentOrderId, orderId),
+            eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
+          ),
+        );
     }
 
     const [cancelledOrder] = await tx
       .update(parentOrders)
       .set({
         status: PARENT_ORDER_STATUSES.CANCELLED,
-        customerDecisionExpiresAt: null,
-        autoResolutionMode: null,
         cancelledAt: now,
         cancelReason: reason,
         updatedAt: now,

@@ -1,11 +1,13 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
   serial,
   text,
   timestamp,
+  uniqueIndex,
   varchar,
 } from "drizzle-orm/pg-core";
 import { products, productVariants } from "./catalog.ts";
@@ -54,6 +56,13 @@ export const parentOrders = pgTable("parent_orders", {
     .references(() => deliveryAreas.id, { onDelete: "restrict" }),
   addressSnapshot: jsonb("address_snapshot").$type<AddressSnapshot>().notNull(),
   status: varchar("status", { length: 40 }).notNull().default("awaiting_stores"),
+  /**
+   * What the customer chose at checkout for an item a store cannot supply: substitute, refund or
+   * ask. Stored once here so no store answer ever turns into the same question again.
+   */
+  substitutionPreference: varchar("substitution_preference", { length: 20 })
+    .notNull()
+    .default("ask"),
   stopsCount: integer("stops_count").notNull(),
   originalSubtotalPiasters: integer("original_subtotal_piasters").notNull(),
   subtotalPiasters: integer("subtotal_piasters").notNull(),
@@ -63,8 +72,6 @@ export const parentOrders = pgTable("parent_orders", {
   totalCustomerDuePiasters: integer("total_customer_due_piasters").notNull(),
   totalDriverPayStoresPiasters: integer("total_driver_pay_stores_piasters").notNull(),
   totalPlatformCommissionPiasters: integer("total_platform_commission_piasters").notNull(),
-  autoResolutionMode: varchar("auto_resolution_mode", { length: 30 }),
-  customerDecisionExpiresAt: timestamp("customer_decision_expires_at", { withTimezone: true }),
   selfCancelLockedAt: timestamp("self_cancel_locked_at", { withTimezone: true }),
   estimatedDeliveryAt: timestamp("estimated_delivery_at", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -108,6 +115,17 @@ export const orderStops = pgTable("order_stops", {
   pickedUpAt: timestamp("picked_up_at", { withTimezone: true }),
   returnedAt: timestamp("returned_at", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
+  /**
+   * Why this stop left the order, as a code rather than prose, so the money can follow the fault.
+   * One of STOP_CANCEL_REASONS.
+   */
+  cancelReasonCode: varchar("cancel_reason_code", { length: 30 }),
+  /**
+   * How many automatic store searches this slot of the order has used. A rejected stop is replaced
+   * by a new stop at another store carrying the same items; the cap keeps a shop that keeps failing
+   * from bouncing around the category.
+   */
+  replacementAttempt: integer("replacement_attempt").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -132,7 +150,55 @@ export const orderItems = pgTable("order_items", {
   commissionRateBpsSnapshot: integer("commission_rate_bps_snapshot").notNull(),
   commissionPiasters: integer("commission_piasters").notNull(),
   isRemovedByStore: boolean("is_removed_by_store").notNull().default(false),
+  /** True once a substitute was accepted for this line; the row's price is what the customer pays. */
+  isSubstituted: boolean("is_substituted").notNull().default(false),
 });
+
+/**
+ * One item a store could not supply, with what the platform did about it. Written for every
+ * shortage, whichever answer produced it, so a decision is never guessed from the line's final
+ * state: `pending` exists only for the ask preference and always resolves into applied or refunded,
+ * at the customer's answer or when the ten-minute window runs out, whichever comes first.
+ */
+export const orderItemSubstitutions = pgTable(
+  "order_item_substitutions",
+  {
+    id: serial("id").primaryKey(),
+    parentOrderId: integer("parent_order_id")
+      .notNull()
+      .references(() => parentOrders.id, { onDelete: "cascade" }),
+    orderStopId: integer("order_stop_id")
+      .notNull()
+      .references(() => orderStops.id, { onDelete: "cascade" }),
+    orderItemId: integer("order_item_id")
+      .notNull()
+      .references(() => orderItems.id, { onDelete: "cascade" }),
+    /** The preference the order carried when the shortage was reported. */
+    preference: varchar("preference", { length: 20 }).notNull(),
+    status: varchar("status", { length: 20 }).notNull().default("pending"),
+    substituteProductId: integer("substitute_product_id").references(() => products.id, {
+      onDelete: "set null",
+    }),
+    substituteVariantId: integer("substitute_variant_id").references(() => productVariants.id, {
+      onDelete: "set null",
+    }),
+    substituteNameSnapshot: varchar("substitute_name_snapshot", { length: 200 }),
+    substituteUnitPricePiasters: integer("substitute_unit_price_piasters"),
+    /** What the customer was charged per unit for the original item. */
+    originalUnitPricePiasters: integer("original_unit_price_piasters").notNull(),
+    /** What the customer is charged per unit once the substitute is applied: never more. */
+    chargedUnitPricePiasters: integer("charged_unit_price_piasters"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("order_item_substitutions_item_idx").on(table.orderItemId),
+    index("order_item_substitutions_order_idx").on(table.parentOrderId),
+    index("order_item_substitutions_pending_idx").on(table.status, table.expiresAt),
+  ],
+);
 
 export const orderOtps = pgTable("order_otps", {
   id: serial("id").primaryKey(),

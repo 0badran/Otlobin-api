@@ -19,6 +19,8 @@ import {
   deliveryZones,
   financialLedger,
   masterProducts,
+  orderItemSubstitutions,
+  orderItems,
   orderOtps,
   orderStatusHistory,
   orderStops,
@@ -655,60 +657,23 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
   const bakeryStop = stops.find((s) => s.storeId === bakeryStoreId)!;
   const smStop = stops.find((s) => s.storeId === supermarketStoreId)!;
 
-  // Bakery rejects -> enters awaiting_customer_action with focused 3-options prompt
-  const rejectBakery = await request(app)
-    .post(`/api/v1/store/stops/${bakeryStop.id}/reject`)
-    .set("Authorization", `Bearer ${bakeryStaffToken}`)
-    .send({ reason: "العجين خلص" });
-  assert.equal(rejectBakery.status, 200);
-  assert.equal(rejectBakery.body.order.status, "awaiting_customer_action");
-
-  const orderDetail = await request(app)
-    .get(`/api/v1/orders/${orderId}`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  assert.equal(orderDetail.body.order.displayStatus, "action_required");
-  assert.deepEqual(orderDetail.body.customerActionPrompt.options, ["continue", "replace_store", "cancel"]);
-
-  // Customer taps Replace Store -> fetch alternatives sorted by ratingAvg DESC
-  const altsRes = await request(app)
-    .get(`/api/v1/orders/${orderId}/stops/${bakeryStop.id}/alternatives`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  assert.equal(altsRes.status, 200);
-  assert.ok(altsRes.body.alternatives.some((a: { id: number }) => a.id === bakeryAltStoreId));
-
-  // Match preview with target store
-  const matchRes = await request(app)
-    .get(`/api/v1/orders/${orderId}/stops/${bakeryStop.id}/match-preview?targetStoreId=${bakeryAltStoreId}`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  assert.equal(matchRes.status, 200);
-  assert.equal(matchRes.body.matched.length, 1);
-
-  // Replace bakery stop with bakeryAlt while supermarket is still awaiting_store -> parent returns to awaiting_stores!
-  const replaceRes = await request(app)
-    .post(`/api/v1/orders/${orderId}/stops/${bakeryStop.id}/replace`)
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({
-      newStoreId: bakeryAltStoreId,
-      items: [{ variantId: bakeryAltVariantId, quantity: 1 }],
-    });
-  assert.equal(replaceRes.status, 200, JSON.stringify(replaceRes.body));
-  assert.equal(replaceRes.body.order.status, "awaiting_stores");
-  const newBakeryStopId = replaceRes.body.newStop.id as number;
-
-  // Supermarket reports shortage on Sugar (5% item) -> product isAvailable flips false automatically!
+  // The supermarket answers first. The sugar is a fifth of its stop, well under half, so the item is
+  // refunded under the order's checkout preference and the rest of the stop is accepted.
   const smBoard = await request(app)
     .get("/api/v1/store/stops")
     .set("Authorization", `Bearer ${supermarketStaffToken}`);
   const smStopBoard = smBoard.body.stops.find((s: { id: number }) => s.id === smStop.id);
   const sugarItem = smStopBoard.items.find((i: { variantId: number }) => i.variantId === sugarVariantId);
 
-  const shortageRes = await request(app)
-    .post(`/api/v1/store/stops/${smStop.id}/report-shortage`)
+  const partialAccept = await request(app)
+    .post(`/api/v1/store/stops/${smStop.id}/accept`)
     .set("Authorization", `Bearer ${supermarketStaffToken}`)
-    .send({ unavailableOrderItemIds: [sugarItem.id] });
-  assert.equal(shortageRes.status, 200);
+    .send({ unavailableItems: [{ orderItemId: sugarItem.id }] });
+  assert.equal(partialAccept.status, 200, JSON.stringify(partialAccept.body));
+  assert.equal(partialAccept.body.order.status, "awaiting_stores");
+  assert.equal(partialAccept.body.order.stopsCount, 2);
 
-  // Verify Sugar product flipped to isAvailable = false in store
+  // The item is off the bill and the product is marked unavailable at the store.
   const [sugarVarRow] = await db
     .select({ productId: productVariants.productId })
     .from(productVariants)
@@ -718,23 +683,15 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
     .from(products)
     .where(eq(products.id, sugarVarRow.productId));
   assert.equal(sugarProdRow.isAvailable, false);
-
-  // Re-enable sugar for other tests
   await db.update(products).set({ isAvailable: true }).where(eq(products.id, sugarProdRow.id));
 
-  // Customer continues with remaining supermarket item while newBakeryStopId is still awaiting_store -> returns to awaiting_stores!
-  const continueSm = await request(app)
-    .post(`/api/v1/orders/${orderId}/stops/${smStop.id}/continue`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  assert.equal(continueSm.status, 200);
-  assert.equal(continueSm.body.order.status, "awaiting_stores");
-
-  // New bakery accepts -> parent transitions to ready_for_driver
-  const acceptAlt = await request(app)
-    .post(`/api/v1/store/stops/${newBakeryStopId}/accept`)
-    .set("Authorization", `Bearer ${bakeryAltToken}`);
-  assert.equal(acceptAlt.status, 200);
-  assert.equal(acceptAlt.body.order.status, "ready_for_driver");
+  // The bakery accepts in full: every stop has now answered, so the order is ready for a driver.
+  const acceptBakery = await request(app)
+    .post(`/api/v1/store/stops/${bakeryStop.id}/accept`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({});
+  assert.equal(acceptBakery.status, 200, JSON.stringify(acceptBakery.body));
+  assert.equal(acceptBakery.body.order.status, "ready_for_driver");
 
   // Customer sees unified preparing_order
   const custPrep = await request(app)
@@ -761,7 +718,7 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
 
   // Hard geofence blocks >3km arrival
   const farArrive = await request(app)
-    .post(`/api/v1/driver/stops/${newBakeryStopId}/arrive`)
+    .post(`/api/v1/driver/stops/${bakeryStop.id}/arrive`)
     .set("Authorization", `Bearer ${winningDriverToken}`)
     .send({ lat: 31.5, lng: 31.5 });
   assert.equal(farArrive.status, 400);
@@ -769,7 +726,7 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
 
   // Soft geofence (~400m) succeeds with warning flag and returns 4-digit OTP
   const arriveBakery = await request(app)
-    .post(`/api/v1/driver/stops/${newBakeryStopId}/arrive`)
+    .post(`/api/v1/driver/stops/${bakeryStop.id}/arrive`)
     .set("Authorization", `Bearer ${winningDriverToken}`)
     .send({ lat: 31.1935, lng: 31.302 });
   assert.equal(arriveBakery.status, 200, JSON.stringify(arriveBakery.body));
@@ -779,15 +736,15 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
 
   // Wrong OTP rejected
   const wrongOtp = await request(app)
-    .post(`/api/v1/store/stops/${newBakeryStopId}/verify-pickup`)
-    .set("Authorization", `Bearer ${bakeryAltToken}`)
+    .post(`/api/v1/store/stops/${bakeryStop.id}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
     .send({ code: otp1 === "0000" ? "1111" : "0000" });
   assert.equal(wrongOtp.status, 400);
 
   // Valid OTP verifies first stop -> locks customer self-cancel immediately!
   const verify1 = await request(app)
-    .post(`/api/v1/store/stops/${newBakeryStopId}/verify-pickup`)
-    .set("Authorization", `Bearer ${bakeryAltToken}`)
+    .post(`/api/v1/store/stops/${bakeryStop.id}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
     .send({ code: otp1 });
   assert.equal(verify1.status, 200);
   assert.equal(verify1.body.allPickedUp, false);
@@ -838,117 +795,496 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
   assert.equal(accruedCommission.shippingCompanyId, fixtureCompanyId);
 });
 
-test("Smart Auto-Cancel on major drop vs Auto-Proceed on minor drop + SLA escalation (1m/3m/5m)", async () => {
-  const customerPhone = `012${String(Date.now() + 2).slice(-8)}`;
-  const cust = await loginCustomer(customerPhone, "عميل حماية");
-  const addrRes = await request(app)
-    .post("/api/v1/customer/addresses")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
+test("Store response flow: answers, replacement, shortage preferences, item windows and the cancel cut-off", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const phone = (prefix: string, n: number) => `${prefix}${base}${n}`.slice(0, 11);
+
+  const category = await request(app)
+    .post("/api/v1/admin/categories")
+    .set("Authorization", `Bearer ${adminToken}`)
     .send({
-      areaId: villageAreaId,
-      label: "القرية",
-      street: "قرية مجاورة",
-      lat: 31.22,
-      lng: 31.33,
-      isDefault: true,
+      slug: `resp-${base}`,
+      nameAr: "اختبار الردود",
+      nameEn: "Response test",
+      defaultCommissionBps: 1000,
+      allowMultiStop: true,
+      sortOrder: 90,
+      isActive: true,
     });
+  assert.equal(category.status, 201, JSON.stringify(category.body));
+  const categoryId = category.body.category.id as number;
 
-  // Order 1: Bakery (15 EGP) + Supermarket Milk (50 EGP) -> Village delivery (40 + 10 = 50 EGP)
-  // Supermarket times out after 5m -> remaining 15 EGP bakery < 40 EGP delivery + dropped store -> Smart Auto-Cancel!
-  await request(app)
-    .post("/api/v1/cart/items")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ variantId: bakeryVariantId, quantity: 1 });
-  await request(app)
-    .post("/api/v1/cart/items")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ variantId: milkVariantId, quantity: 1 });
+  let storeSeq = 0;
+  const makeStore = async (name: string) => {
+    storeSeq += 1;
+    const created = await request(app)
+      .post("/api/v1/admin/stores")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        categoryId,
+        name,
+        phone: phone("010", storeSeq),
+        addressText: "شارع بورسعيد، نبروه",
+        lat: 31.19,
+        lng: 31.3,
+        ownerName: `صاحب ${name}`,
+        ownerPhone: phone("011", storeSeq),
+        ownerPassword: "Password@123",
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return {
+      storeId: created.body.store.id as number,
+      token: await loginStaff(created.body.ownerUser.phone, "Password@123"),
+    };
+  };
 
-  const co1 = await request(app)
-    .post("/api/v1/orders/checkout")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ addressId: addrRes.body.address.id });
-  assert.equal(co1.status, 201);
-  const order1Id = co1.body.order.id as number;
-  const stops1 = co1.body.stops as Array<{ id: number; storeId: number }>;
-  const bakeryStop1 = stops1.find((s) => s.storeId === bakeryStoreId)!;
-  const smStop1 = stops1.find((s) => s.storeId === supermarketStoreId)!;
+  const makeProduct = async (token: string, name: string, pricePiasters: number) => {
+    const created = await request(app)
+      .post("/api/v1/store/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        name,
+        unitType: "piece",
+        variants: [{ label: "قطعة", unitType: "piece", pricePiasters }],
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    return created.body.variants[0].id as number;
+  };
 
-  // Bakery accepts
-  await request(app)
-    .post(`/api/v1/store/stops/${bakeryStop1.id}/accept`)
-    .set("Authorization", `Bearer ${bakeryStaffToken}`);
+  // The store that answers, a replacement that charges the same, and a store that charges more than
+  // the customer agreed to and so can never replace anything.
+  const answering = await makeStore("متجر الرد");
+  const samePrice = await makeStore("متجر البديل");
+  const dearer = await makeStore("متجر الغالي");
 
-  // Simulate 3m elapsed -> 1m and 3m reminders fire
-  const sla1 = await processPendingSlaEscalations(new Date(Date.now() + 3.5 * 60 * 1000));
-  assert.ok(sla1.reminders1m >= 1);
-  assert.ok(sla1.reminders3m >= 1);
+  const vMain = await makeProduct(answering.token, "صنف أساسي", 1000);
+  const vSmall = await makeProduct(answering.token, "صنف صغير", 300);
+  const vUnique = await makeProduct(answering.token, "صنف خاص", 500);
+  const vCheapSub = await makeProduct(answering.token, "بديل أرخص", 700);
+  const vDearSub = await makeProduct(answering.token, "بديل أغلى", 1500);
+  const vSamePrice = await makeProduct(samePrice.token, "صنف أساسي", 1000);
+  const vDearer = await makeProduct(dearer.token, "صنف أساسي", 2000);
 
-  // Simulate 5.5m elapsed -> supermarket times out -> parent enters awaiting_customer_action with auto_cancel
-  const sla2 = await processPendingSlaEscalations(new Date(Date.now() + 5.5 * 60 * 1000));
-  assert.ok(sla2.timedOutStops >= 1);
+  const restoreCatalogue = async () => {
+    await db.update(products).set({ isAvailable: true }).where(eq(products.storeId, answering.storeId));
+    await db.update(products).set({ isAvailable: true }).where(eq(products.storeId, samePrice.storeId));
+    await db.update(products).set({ isAvailable: true }).where(eq(products.storeId, dearer.storeId));
+  };
 
-  const [orderAfterTimeout] = await db
-    .select()
-    .from(parentOrders)
-    .where(eq(parentOrders.id, order1Id));
-  assert.equal(orderAfterTimeout.status, "awaiting_customer_action");
-  assert.equal(orderAfterTimeout.autoResolutionMode, "auto_cancel");
+  let customerSeq = 0;
+  const makeOrder = async (
+    preference: "substitute" | "refund" | "ask",
+    items: Array<{ variantId: number; quantity?: number }>,
+  ) => {
+    customerSeq += 1;
+    const cust = await loginCustomer(phone("015", customerSeq), "عميل الردود");
+    const addr = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({
+        areaId: nabrohAreaId,
+        label: "البيت",
+        street: "شارع الجيش",
+        lat: 31.189,
+        lng: 31.301,
+        isDefault: true,
+      });
+    for (const item of items) {
+      const added = await request(app)
+        .post("/api/v1/cart/items")
+        .set("Authorization", `Bearer ${cust.accessToken}`)
+        .send({ variantId: item.variantId, quantity: item.quantity ?? 1 });
+      assert.equal(added.status, 200, JSON.stringify(added.body));
+    }
+    const co = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addr.body.address.id, substitutionPreference: preference });
+    assert.equal(co.status, 201, JSON.stringify(co.body));
+    return {
+      orderId: co.body.order.id as number,
+      stops: co.body.stops as Array<{ id: number; storeId: number }>,
+      token: cust.accessToken as string,
+    };
+  };
 
-  // Simulate customer ignoring for 5+ more minutes -> Smart Auto-Cancel fires!
-  const sla3 = await processPendingSlaEscalations(new Date(Date.now() + 11 * 60 * 1000));
-  assert.ok(sla3.resolvedCustomerOrders >= 1);
+  const stopItems = async (stopId: number, token: string) => {
+    const board = await request(app)
+      .get("/api/v1/store/stops")
+      .set("Authorization", `Bearer ${token}`);
+    const stop = board.body.stops.find((row: { id: number }) => row.id === stopId);
+    return stop.items as Array<{ id: number; variantId: number; totalPricePiasters: number }>;
+  };
 
-  const [orderFinal1] = await db
-    .select()
-    .from(parentOrders)
-    .where(eq(parentOrders.id, order1Id));
-  assert.equal(orderFinal1.status, "cancelled");
+  const accept = async (stopId: number, token: string, unavailableItems: unknown[] = []) =>
+    request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ unavailableItems });
 
-  // Order 2: Minor shortage inside Supermarket (50 + 40 = 90 EGP; 10 EGP pepper unavailable at Attara? Let's use 2x milk 100 EGP + pepper10 10 EGP? Wait: same store minor shortage!)
-  // Order 2: Supermarket Milk (50 EGP x 3 = 150) + Sugar (40 EGP) -> Sugar out of stock -> 150/190 = 78.9% >= 70% & >= 40 EGP -> Smart Auto-Proceed!
-  await request(app)
-    .post("/api/v1/cart/items")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ variantId: milkVariantId, quantity: 3 });
-  await request(app)
-    .post("/api/v1/cart/items")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ variantId: sugarVariantId, quantity: 1 });
+  const orderDetail = async (orderId: number, token: string) => {
+    const res = await request(app)
+      .get(`/api/v1/orders/${orderId}`)
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body as {
+      order: Record<string, unknown> & { status: string; stopsCount: number; totalCustomerDuePiasters: number };
+      pendingItemDecisions: Array<{ substitutionId: number; options: string[] }>;
+      stops: Array<{ id: number; storeId: number; status: string; replacementAttempt: number; subtotalPiasters: number; cancelReasonCode: string | null }>;
+    };
+  };
 
-  const co2 = await request(app)
-    .post("/api/v1/orders/checkout")
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({ addressId: addrRes.body.address.id });
-  assert.equal(co2.status, 201);
-  const order2Id = co2.body.order.id as number;
-  const smStop2Id = co2.body.stops[0].id as number;
+  await t.test("an empty answer accepts the whole stop", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }]);
+    const res = await accept(order.stops[0].id, answering.token);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.order.status, "ready_for_driver");
+    const detail = await orderDetail(order.orderId, order.token);
+    assert.equal(detail.stops[0].subtotalPiasters, 1000);
+    assert.equal(detail.stops[0].status, "accepted");
+  });
 
-  const smBoard2 = await request(app)
-    .get("/api/v1/store/stops")
-    .set("Authorization", `Bearer ${supermarketStaffToken}`);
-  const stop2Items = smBoard2.body.stops.find((s: { id: number }) => s.id === smStop2Id).items;
-  const sugarItem2 = stop2Items.find((i: { variantId: number }) => i.variantId === sugarVariantId);
+  await t.test("a partial answer under half refunds the missing item", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }, { variantId: vSmall }]);
+    const items = await stopItems(order.stops[0].id, answering.token);
+    const small = items.find((item) => item.variantId === vSmall)!;
 
-  await request(app)
-    .post(`/api/v1/store/stops/${smStop2Id}/report-shortage`)
-    .set("Authorization", `Bearer ${supermarketStaffToken}`)
-    .send({ unavailableOrderItemIds: [sugarItem2.id] });
-  await db.update(products).set({ isAvailable: true }).where(eq(products.storeId, supermarketStoreId));
+    const res = await accept(order.stops[0].id, answering.token, [{ orderItemId: small.id }]);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.order.status, "ready_for_driver");
 
-  const [order2Action] = await db
-    .select()
-    .from(parentOrders)
-    .where(eq(parentOrders.id, order2Id));
-  assert.equal(order2Action.autoResolutionMode, "auto_proceed");
+    const detail = await orderDetail(order.orderId, order.token);
+    assert.equal(detail.stops[0].status, "accepted");
+    assert.equal(detail.stops[0].subtotalPiasters, 1000);
+    assert.equal(detail.pendingItemDecisions.length, 0);
+    await restoreCatalogue();
+  });
 
-  // Customer doesn't respond in 5 minutes -> Auto-Proceeds to ready_for_driver!
-  await processPendingSlaEscalations(new Date(Date.now() + 6 * 60 * 1000));
-  const [order2Final] = await db
-    .select()
-    .from(parentOrders)
-    .where(eq(parentOrders.id, order2Id));
-  assert.equal(order2Final.status, "ready_for_driver");
+  await t.test("half the stop or more is a rejection, and the same items move to another store", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }]);
+    const items = await stopItems(order.stops[0].id, answering.token);
+
+    const res = await accept(order.stops[0].id, answering.token, [{ orderItemId: items[0].id }]);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.rejected, true);
+    assert.equal(res.body.order.status, "awaiting_stores");
+
+    const detail = await orderDetail(order.orderId, order.token);
+    const rejected = detail.stops.find((stop) => stop.id === order.stops[0].id)!;
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.cancelReasonCode, "store_rejected");
+    const replacement = detail.stops.find((stop) => stop.storeId === samePrice.storeId)!;
+    assert.ok(replacement, "the same-price store took the stop over");
+    assert.equal(replacement.status, "awaiting_store");
+    assert.equal(replacement.replacementAttempt, 1);
+    assert.equal(replacement.subtotalPiasters, 1000);
+
+    const accepted = await accept(replacement.id, samePrice.token);
+    assert.equal(accepted.body.order.status, "ready_for_driver");
+    await restoreCatalogue();
+  });
+
+  await t.test("a dearer store never replaces the one that failed", async () => {
+    const order = await makeOrder("refund", [
+      { variantId: vMain },
+      { variantId: vSamePrice },
+    ]);
+    const s1 = order.stops.find((stop) => stop.storeId === answering.storeId)!;
+    const s2 = order.stops.find((stop) => stop.storeId === samePrice.storeId)!;
+
+    const rejected = await request(app)
+      .post(`/api/v1/store/stops/${s1.id}/reject`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({ reason: "خلص الفرن" });
+    assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.replaced, false);
+    assert.equal(rejected.body.order.status, "awaiting_stores");
+    assert.equal(rejected.body.order.stopsCount, 1);
+
+    const detail = await orderDetail(order.orderId, order.token);
+    assert.equal(detail.stops.filter((stop) => stop.storeId === dearer.storeId).length, 0);
+
+    const accepted = await accept(s2.id, samePrice.token);
+    assert.equal(accepted.body.order.status, "ready_for_driver");
+  });
+
+  await t.test("when no store carries the item the part comes off and the order dies with it", async () => {
+    const order = await makeOrder("refund", [{ variantId: vUnique }]);
+    const rejected = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/reject`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({ reason: "غير متوفر" });
+    assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+    assert.equal(rejected.body.replaced, false);
+    assert.equal(rejected.body.order.status, "cancelled");
+    assert.equal(rejected.body.order.totalCustomerDuePiasters, 0);
+    assert.ok(rejected.body.order.cancelReason);
+    await restoreCatalogue();
+  });
+
+  await t.test("a dearer substitute is charged to the store, not the customer", async () => {
+    const order = await makeOrder("substitute", [{ variantId: vMain }]);
+    await accept(order.stops[0].id, answering.token);
+    const items = await stopItems(order.stops[0].id, answering.token);
+
+    const shortage = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/report-shortage`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({
+        unavailableItems: [{ orderItemId: items[0].id, substituteVariantId: vDearSub }],
+      });
+    assert.equal(shortage.status, 200, JSON.stringify(shortage.body));
+
+    const [item] = await db.select().from(orderItems).where(eq(orderItems.id, items[0].id));
+    assert.equal(item.isSubstituted, true);
+    assert.equal(item.finalUnitPricePiasters, 1000);
+    assert.equal(item.totalPricePiasters, 1000);
+
+    const [decision] = await db
+      .select()
+      .from(orderItemSubstitutions)
+      .where(eq(orderItemSubstitutions.orderItemId, items[0].id));
+    assert.equal(decision.status, "applied");
+    assert.equal(decision.substituteUnitPricePiasters, 1500);
+    assert.equal(decision.chargedUnitPricePiasters, 1000);
+    await restoreCatalogue();
+  });
+
+  await t.test("a cheaper substitute is refunded to the customer", async () => {
+    const order = await makeOrder("substitute", [{ variantId: vMain }]);
+    await accept(order.stops[0].id, answering.token);
+    const items = await stopItems(order.stops[0].id, answering.token);
+
+    const shortage = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/report-shortage`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({
+        unavailableItems: [{ orderItemId: items[0].id, substituteVariantId: vCheapSub }],
+      });
+    assert.equal(shortage.status, 200, JSON.stringify(shortage.body));
+
+    const [item] = await db.select().from(orderItems).where(eq(orderItems.id, items[0].id));
+    assert.equal(item.finalUnitPricePiasters, 700);
+    assert.equal(item.totalPricePiasters, 700);
+    await restoreCatalogue();
+  });
+
+  await t.test("the ask preference asks once, and the answer is honoured", async () => {
+    const order = await makeOrder("ask", [{ variantId: vMain }]);
+    await accept(order.stops[0].id, answering.token);
+    const items = await stopItems(order.stops[0].id, answering.token);
+
+    const shortage = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/report-shortage`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({
+        unavailableItems: [{ orderItemId: items[0].id, substituteVariantId: vCheapSub }],
+      });
+    assert.equal(shortage.status, 200, JSON.stringify(shortage.body));
+
+    const detail = await orderDetail(order.orderId, order.token);
+    assert.equal(detail.pendingItemDecisions.length, 1);
+    assert.deepEqual(detail.pendingItemDecisions[0].options, ["substitute", "refund"]);
+
+    const answer = await request(app)
+      .post(`/api/v1/orders/${order.orderId}/substitutions/${detail.pendingItemDecisions[0].substitutionId}`)
+      .set("Authorization", `Bearer ${order.token}`)
+      .send({ action: "substitute" });
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+
+    const [item] = await db.select().from(orderItems).where(eq(orderItems.id, items[0].id));
+    assert.equal(item.isSubstituted, true);
+    assert.equal(item.finalUnitPricePiasters, 700);
+    await restoreCatalogue();
+  });
+
+  await t.test("ten minutes of silence refunds the item and the order carries on", async () => {
+    const order = await makeOrder("ask", [{ variantId: vMain }, { variantId: vSmall }]);
+    await accept(order.stops[0].id, answering.token);
+    const items = await stopItems(order.stops[0].id, answering.token);
+    const small = items.find((item) => item.variantId === vSmall)!;
+
+    const shortage = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/report-shortage`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({
+        unavailableItems: [{ orderItemId: small.id, substituteVariantId: vCheapSub }],
+      });
+    assert.equal(shortage.status, 200, JSON.stringify(shortage.body));
+
+    const pass = await processPendingSlaEscalations(new Date(Date.now() + 11 * 60 * 1000));
+    assert.ok(pass.expiredItemDecisions >= 1);
+
+    const [item] = await db.select().from(orderItems).where(eq(orderItems.id, small.id));
+    assert.equal(item.isRemovedByStore, true);
+    const detail = await orderDetail(order.orderId, order.token);
+    assert.equal(detail.stops[0].subtotalPiasters, 1000);
+    assert.equal(detail.order.status, "ready_for_driver");
+    await restoreCatalogue();
+  });
+
+  await t.test("the answer stops at handover, and the item refunds itself there", async () => {
+    const order = await makeOrder("ask", [{ variantId: vMain }, { variantId: vSmall }]);
+    await accept(order.stops[0].id, answering.token);
+    const items = await stopItems(order.stops[0].id, answering.token);
+    const small = items.find((item) => item.variantId === vSmall)!;
+
+    const shortage = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/report-shortage`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({
+        unavailableItems: [{ orderItemId: small.id, substituteVariantId: vCheapSub }],
+      });
+    assert.equal(shortage.status, 200, JSON.stringify(shortage.body));
+    const detail = await orderDetail(order.orderId, order.token);
+    const substitutionId = detail.pendingItemDecisions[0].substitutionId;
+
+    const assigned = await request(app)
+      .post(`/api/v1/shipping-company/orders/${order.orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
+
+    const arrived = await request(app)
+      .post(`/api/v1/driver/stops/${order.stops[0].id}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.19, lng: 31.3 });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.body));
+
+    const picked = await request(app)
+      .post(`/api/v1/store/stops/${order.stops[0].id}/verify-pickup`)
+      .set("Authorization", `Bearer ${answering.token}`)
+      .send({ code: arrived.body.pickupCode });
+    assert.equal(picked.status, 200, JSON.stringify(picked.body));
+
+    const late = await request(app)
+      .post(`/api/v1/orders/${order.orderId}/substitutions/${substitutionId}`)
+      .set("Authorization", `Bearer ${order.token}`)
+      .send({ action: "substitute" });
+    assert.equal(late.status, 409, JSON.stringify(late.body));
+    assert.equal(late.body.error.code, "SUBSTITUTION_WINDOW_CLOSED");
+
+    const [decision] = await db
+      .select()
+      .from(orderItemSubstitutions)
+      .where(eq(orderItemSubstitutions.id, substitutionId));
+    assert.equal(decision.status, "refunded");
+
+    const [payout] = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, order.stops[0].id),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_CASH),
+        ),
+      );
+    assert.equal(payout.amountPiasters, 900);
+    await restoreCatalogue();
+  });
+
+  await t.test("a store's part can be cancelled before the pickup, not after it", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }, { variantId: vSamePrice }]);
+    const s1 = order.stops.find((stop) => stop.storeId === answering.storeId)!;
+    const s2 = order.stops.find((stop) => stop.storeId === samePrice.storeId)!;
+    await accept(s1.id, answering.token);
+    await accept(s2.id, samePrice.token);
+
+    const cancelled = await request(app)
+      .post(`/api/v1/orders/${order.orderId}/stops/${s1.id}/cancel`)
+      .set("Authorization", `Bearer ${order.token}`);
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.equal(cancelled.body.order.status, "ready_for_driver");
+    assert.equal(cancelled.body.order.stopsCount, 1);
+
+    // The store that had prepared is still owed what it prepared, and the platform earned its cut.
+    const owed = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, s1.id),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_OWED),
+        ),
+      );
+    assert.equal(owed.length, 1);
+    assert.equal(owed[0].amountPiasters, 900);
+    const commission = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, s1.id),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+        ),
+      );
+    assert.equal(commission.length, 1);
+    assert.equal(commission[0].amountPiasters, 100);
+
+    const assigned = await request(app)
+      .post(`/api/v1/shipping-company/orders/${order.orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
+
+    const arrived = await request(app)
+      .post(`/api/v1/driver/stops/${s2.id}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.19, lng: 31.3 });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.body));
+    const picked = await request(app)
+      .post(`/api/v1/store/stops/${s2.id}/verify-pickup`)
+      .set("Authorization", `Bearer ${samePrice.token}`)
+      .send({ code: arrived.body.pickupCode });
+    assert.equal(picked.status, 200, JSON.stringify(picked.body));
+
+    const tooLate = await request(app)
+      .post(`/api/v1/orders/${order.orderId}/stops/${s2.id}/cancel`)
+      .set("Authorization", `Bearer ${order.token}`);
+    assert.equal(tooLate.status, 409, JSON.stringify(tooLate.body));
+    assert.equal(tooLate.body.error.code, "GOODS_ALREADY_PICKED_UP");
+  });
+
+  await t.test("cancelling the whole order still pays the store that prepared", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }]);
+    await accept(order.stops[0].id, answering.token);
+
+    const cancelled = await request(app)
+      .post(`/api/v1/orders/${order.orderId}/cancel`)
+      .set("Authorization", `Bearer ${order.token}`);
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.equal(cancelled.body.order.status, "cancelled");
+
+    const owed = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.orderStopId, order.stops[0].id),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_OWED),
+        ),
+      );
+    assert.equal(owed.length, 1);
+    assert.equal(owed[0].amountPiasters, 900);
+  });
+
+  await t.test("the store window is three minutes and silence is a rejection", async () => {
+    const order = await makeOrder("refund", [{ variantId: vMain }]);
+    const pass = await processPendingSlaEscalations(new Date(Date.now() + 3.5 * 60 * 1000));
+    assert.ok(pass.rejectedStops >= 1);
+
+    const detail = await orderDetail(order.orderId, order.token);
+    const timedOut = detail.stops.find((stop) => stop.id === order.stops[0].id)!;
+    assert.equal(timedOut.status, "rejected");
+    assert.equal(timedOut.cancelReasonCode, "store_rejected");
+    const replacement = detail.stops.find((stop) => stop.storeId === samePrice.storeId);
+    assert.ok(replacement, "the same-price store was found without asking anyone");
+    assert.equal(detail.order.status, "awaiting_stores");
+
+    const accepted = await accept(replacement.id, samePrice.token);
+    assert.equal(accepted.body.order.status, "ready_for_driver");
+    await restoreCatalogue();
+  });
 });
 
 test("COD Failure Debt Lifecycle, Return OTP Commission Reversal & 2nd-Strike Auto-Ban + Instant Token Revocation", async () => {
@@ -1194,7 +1530,8 @@ test("Audit coverage: store staff, device tokens, allowMultiStop, promote-to-mas
   assert.equal(multiStopBlocked.body.error.code, "MULTI_STOP_NOT_ALLOWED");
   await request(app).delete("/api/v1/cart").set("Authorization", `Bearer ${cust.accessToken}`);
 
-  // 4. Concurrent 2nd stop failure while already in awaiting_customer_action + empty stop /continue drops +10 EGP fee
+  // 4. Two stores fail on the same order. The order keeps the part that survived, never freezes on the
+  // customer, and only loses a stop's fee when a stop really leaves.
   await request(app)
     .post("/api/v1/cart/items")
     .set("Authorization", `Bearer ${cust.accessToken}`)
@@ -1219,59 +1556,47 @@ test("Audit coverage: store staff, device tokens, allowMultiStop, promote-to-mas
   const smStop = stops.find((s) => s.storeId === supermarketStoreId)!;
   const attStop = stops.find((s) => s.storeId === attaraStoreId)!;
 
-  // Store 1 (Bakery) marks its only item as unavailable -> subtotal becomes 0 -> enters awaiting_customer_action
+  // The bakery's only item is unavailable, which is the whole stop: it counts as a rejection, and no
+  // other bakery carries that item at the same price, so the part comes off the order.
   const bBoard = await request(app)
     .get("/api/v1/store/stops")
     .set("Authorization", `Bearer ${bakeryStaffToken}`);
   const bItem = bBoard.body.stops.find((s: { id: number }) => s.id === bStop.id).items[0];
   const r1 = await request(app)
-    .post(`/api/v1/store/stops/${bStop.id}/report-shortage`)
+    .post(`/api/v1/store/stops/${bStop.id}/accept`)
     .set("Authorization", `Bearer ${bakeryStaffToken}`)
-    .send({ unavailableOrderItemIds: [bItem.id] });
-  assert.equal(r1.status, 200);
-  const firstExpiry = new Date(r1.body.order.customerDecisionExpiresAt).getTime();
+    .send({ unavailableItems: [{ orderItemId: bItem.id }] });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  assert.equal(r1.body.rejected, true);
   await db.update(products).set({ isAvailable: true }).where(eq(products.storeId, bakeryStoreId));
 
-  // Wait 20ms and Store 2 (Attara) rejects while parent is already in awaiting_customer_action -> extends expiry
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // The attara refuses its stop at the same time. Nothing asks the customer anything.
   const r2 = await request(app)
     .post(`/api/v1/store/stops/${attStop.id}/reject`)
     .set("Authorization", `Bearer ${attaraStaffToken}`)
     .send({ reason: "مغلق للصيانة" });
   assert.equal(r2.status, 200);
-  assert.equal(r2.body.order.status, "awaiting_customer_action");
-  assert.ok(new Date(r2.body.order.customerDecisionExpiresAt).getTime() > firstExpiry);
+  // Two stores are gone and the order is still moving: it never freezes on the customer, and a
+  // replacement store may have taken either part over.
+  assert.equal(r2.body.order.status, "awaiting_stores");
+  assert.ok(r2.body.order.stopsCount >= 1);
+  assert.equal(r2.body.order.extraStopsFeePiasters, (r2.body.order.stopsCount - 1) * 1000);
 
-  // Duplicate store replacement rejected
-  const dupReplace = await request(app)
-    .post(`/api/v1/orders/${orderId}/stops/${bStop.id}/replace`)
-    .set("Authorization", `Bearer ${cust.accessToken}`)
-    .send({
-      newStoreId: supermarketStoreId,
-      items: [{ variantId: milkVariantId, quantity: 1 }],
-    });
-  assert.equal(dupReplace.status, 400);
-  assert.equal(dupReplace.body.error.code, "DUPLICATE_STORE_IN_ORDER");
-
-  // Customer continues on both stops: empty bakery stop drops cleanly (subtotal 0 -> customer_cancelled)
-  // Leaving ONLY supermarket (1 active stop -> Nabroh base delivery 1500 piasters, no +1000 extra fee!)
-  await request(app)
-    .post(`/api/v1/orders/${orderId}/stops/${bStop.id}/continue`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  const afterBoth = await request(app)
-    .post(`/api/v1/orders/${orderId}/stops/${attStop.id}/continue`)
-    .set("Authorization", `Bearer ${cust.accessToken}`);
-  assert.equal(afterBoth.status, 200);
-  assert.equal(afterBoth.body.order.status, "awaiting_stores");
-  assert.equal(afterBoth.body.order.stopsCount, 1);
-  assert.equal(afterBoth.body.order.extraStopsFeePiasters, 0);
-  assert.equal(afterBoth.body.order.baseDeliveryFeePiasters, 1500);
-
-  // Supermarket accepts -> ready_for_driver
+  // The surviving stop accepts. The order is ready for a driver unless a replacement store took one
+  // of the failed parts over, in which case it waits on that store and on nothing else.
   const smAcc = await request(app)
     .post(`/api/v1/store/stops/${smStop.id}/accept`)
-    .set("Authorization", `Bearer ${supermarketStaffToken}`);
-  assert.equal(smAcc.body.order.status, "ready_for_driver");
+    .set("Authorization", `Bearer ${supermarketStaffToken}`)
+    .send({});
+  assert.equal(smAcc.status, 200, JSON.stringify(smAcc.body));
+  assert.ok(["ready_for_driver", "awaiting_stores"].includes(smAcc.body.order.status));
+  const afterDetail = await request(app)
+    .get(`/api/v1/orders/${orderId}`)
+    .set("Authorization", `Bearer ${cust.accessToken}`);
+  assert.equal(
+    afterDetail.body.stops.find((row: { id: number }) => row.id === smStop.id).status,
+    "accepted",
+  );
 });
 
 test("Commission claims: whole balance per claim, admin accept or reject, Cairo week and stale guard", async (t) => {

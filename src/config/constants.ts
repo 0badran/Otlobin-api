@@ -112,6 +112,45 @@ export const AUTO_RESOLUTION_MODES = {
 } as const;
 export type AutoResolutionMode = (typeof AUTO_RESOLUTION_MODES)[keyof typeof AUTO_RESOLUTION_MODES];
 
+/**
+ * The answer the customer gives once at checkout about an item a store cannot supply: find a similar
+ * item instead, take the item off and refund it, or ask him at the time. The answer is stored on the
+ * order so the platform never has to ask the same question again.
+ */
+export const SUBSTITUTION_PREFERENCES = {
+  SUBSTITUTE: "substitute",
+  REFUND: "refund",
+  ASK: "ask",
+} as const;
+export type SubstitutionPreference =
+  (typeof SUBSTITUTION_PREFERENCES)[keyof typeof SUBSTITUTION_PREFERENCES];
+
+/**
+ * Life of one item decision. Pending only exists for the "ask" preference: the order keeps moving
+ * while the customer decides, and the decision expires into a refund.
+ */
+export const SUBSTITUTION_DECISION_STATUSES = {
+  PENDING: "pending",
+  APPLIED: "applied",
+  REFUNDED: "refunded",
+} as const;
+export type SubstitutionDecisionStatus =
+  (typeof SUBSTITUTION_DECISION_STATUSES)[keyof typeof SUBSTITUTION_DECISION_STATUSES];
+
+/**
+ * Why a stop left the order. Every cancellation records one of these, so the money can follow the
+ * fault: a store that rejected before accepting earns nothing, a store that came up short after
+ * accepting is paid for what it supplied, and a part cancelled by the platform or the customer
+ * still owes the store what it prepared.
+ */
+export const STOP_CANCEL_REASONS = {
+  STORE_REJECTED: "store_rejected",
+  STORE_SHORT: "store_short",
+  PLATFORM: "platform",
+  CUSTOMER: "customer",
+} as const;
+export type StopCancelReason = (typeof STOP_CANCEL_REASONS)[keyof typeof STOP_CANCEL_REASONS];
+
 export const OTP_TYPES = {
   PICKUP: "pickup",
   RETURN: "return",
@@ -136,6 +175,12 @@ export const LEDGER_ENTRY_TYPES = {
   DELIVERY_FEE_ACCRUED: "delivery_fee_accrued",
   CUSTOMER_DEBT_ADDED: "customer_debt_added",
   CUSTOMER_DEBT_SETTLED: "customer_debt_settled",
+  /**
+   * What the platform owes a store that prepared its part of an order the customer then cancelled.
+   * No driver reaches that store, so the cash payout cannot happen at a pickup and the debt is
+   * recorded here for the admin to settle. Never part of a shipping company's claim.
+   */
+  STORE_PAYOUT_OWED: "store_payout_owed",
 } as const;
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[keyof typeof LEDGER_ENTRY_TYPES];
 

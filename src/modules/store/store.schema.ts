@@ -102,8 +102,29 @@ export const otpBody = z.object({
   code: z.string().trim().regex(/^\d{4}$/, "Code must be 4 digits"),
 });
 
+/**
+ * One item a store cannot supply, with the similar item it offers in its place. The price is never
+ * sent: the platform reads it from the store's own catalogue.
+ */
+export const unavailableItemInput = z.object({
+  orderItemId: z.number().int().positive(),
+  substituteVariantId: z.number().int().positive().optional(),
+});
+
+/**
+ * The store's answer, in one call: everything is fine when the list is empty, and the listed items
+ * are the ones it cannot supply. Half or more of the stop's value in that list turns the answer into
+ * a rejection instead of a partial acceptance.
+ */
+export const acceptStopBody = z
+  .object({
+    unavailableItems: z.array(unavailableItemInput).max(100).default([]),
+  })
+  // A store that sends no body at all is accepting in full, which is the common answer.
+  .default({ unavailableItems: [] });
+
 export const shortageBody = z.object({
-  unavailableOrderItemIds: z.array(z.number().int().positive()).min(1),
+  unavailableItems: z.array(unavailableItemInput).min(1).max(100),
 });
 
 export const reasonBody = z.object({

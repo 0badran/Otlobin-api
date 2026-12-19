@@ -15,8 +15,8 @@ import { checkoutBody, orderIdParam } from "./orders.schema.ts";
 export const ordersCoreRouter = Router();
 
 ordersCoreRouter.post("/checkout", validate({ body: checkoutBody }), async (req, res) => {
-  const { addressId } = req.body as z.infer<typeof checkoutBody>;
-  const result = await checkoutCustomerOrder(req.user!.id, addressId);
+  const { addressId, substitutionPreference } = req.body as z.infer<typeof checkoutBody>;
+  const result = await checkoutCustomerOrder(req.user!.id, addressId, substitutionPreference);
   res.status(201).json(result);
 });
 

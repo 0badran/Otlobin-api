@@ -20,11 +20,7 @@ import {
 } from "../db/schema/index.ts";
 import { getPlatformSettingsRow } from "./cart-pricing.service.ts";
 import { verifyOtpHash } from "./otp.service.ts";
-import {
-  computeDeliveryFees,
-  computeEstimatedDeliveryMinutes,
-  determineAutoResolutionMode,
-} from "./pricing.service.ts";
+import { computeDeliveryFees, computeEstimatedDeliveryMinutes } from "./pricing.service.ts";
 import { badRequest, notFound } from "../utils/errors.ts";
 
 export const DROPPED_STOP_STATUSES = new Set<string>([
@@ -121,8 +117,9 @@ export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus 
 export interface SyncOrderOptions {
   actorUserId?: number;
   actorRole?: string;
-  extendCustomerWindow?: boolean;
   note?: string;
+  /** Recorded on the parent order when this sync is what cancelled it. */
+  cancelReason?: string;
   now?: Date;
 }
 
@@ -177,15 +174,13 @@ export async function syncParentOrderTotalsAndState(
       : 0;
 
   const pendingStoreStops = stops.filter((s) => s.status === STOP_STATUSES.AWAITING_STORE);
-  const pendingCustomerStops = stops.filter((s) => s.customerResolutionPending);
   const readyActiveStops = activeStops.filter(
     (s) => s.status === STOP_STATUSES.ACCEPTED || s.status === STOP_STATUSES.PICKED_UP || s.status === STOP_STATUSES.DRIVER_ARRIVED,
   );
 
   let nextStatus: ParentOrderStatus = order.status as ParentOrderStatus;
-  let nextCustomerDecisionExpiresAt = order.customerDecisionExpiresAt;
-  let nextAutoResolutionMode = order.autoResolutionMode;
   let nextCancelledAt = order.cancelledAt;
+  let nextCancelReason = order.cancelReason;
 
   // Only perform pre-dispatch / post-accept recalculation transitions for pre-pickup orders.
   const preDeliveryStatuses = new Set<string>([
@@ -197,29 +192,9 @@ export async function syncParentOrderTotalsAndState(
   ]);
 
   if (preDeliveryStatuses.has(order.status)) {
-    if (pendingCustomerStops.length > 0) {
-      nextStatus = PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION;
-      const nonEmptyRemainingCount = activeStops.filter((s) => s.subtotalPiasters > 0).length;
-      nextAutoResolutionMode = determineAutoResolutionMode({
-        originalSubtotalPiasters: order.originalSubtotalPiasters,
-        remainingSubtotalPiasters: subtotalPiasters,
-        deliveryFeePiasters: fees.totalDeliveryFeePiasters,
-        droppedStoreCount: droppedStops.length,
-        activeRemainingStopsCount: nonEmptyRemainingCount,
-        autoProceedMinRatioPercent: settings.autoProceedMinRatioPercent,
-        requireManualConfirmOnStoreDrop: settings.requireManualConfirmOnStoreDrop,
-      });
-      if (options.extendCustomerWindow || !order.customerDecisionExpiresAt) {
-        const baseNow = options.now ?? new Date();
-        nextCustomerDecisionExpiresAt = new Date(
-          baseNow.getTime() + settings.customerDecisionMinutes * 60 * 1000,
-        );
-      }
-    } else if (pendingStoreStops.length > 0) {
-      // Return to awaiting_stores when customer resolved one stop while another store is still reviewing.
+    if (pendingStoreStops.length > 0) {
+      // A replacement store is still answering, so the order waits on it and nothing else.
       nextStatus = PARENT_ORDER_STATUSES.AWAITING_STORES;
-      nextCustomerDecisionExpiresAt = null;
-      nextAutoResolutionMode = null;
     } else if (readyActiveStops.length > 0 && subtotalPiasters > 0) {
       if (
         order.status === PARENT_ORDER_STATUSES.AWAITING_STORES ||
@@ -233,13 +208,11 @@ export async function syncParentOrderTotalsAndState(
       ) {
         nextStatus = PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY;
       }
-      nextCustomerDecisionExpiresAt = null;
-      nextAutoResolutionMode = null;
     } else {
+      // Nothing is left to deliver: the only case where one store failing kills the whole order.
       nextStatus = PARENT_ORDER_STATUSES.CANCELLED;
-      nextCustomerDecisionExpiresAt = null;
-      nextAutoResolutionMode = null;
       nextCancelledAt = new Date();
+      nextCancelReason = options.cancelReason ?? "No store could supply the order";
     }
   }
 
@@ -255,9 +228,8 @@ export async function syncParentOrderTotalsAndState(
       totalCustomerDuePiasters: totalCustomerDue,
       totalDriverPayStoresPiasters: totalDriverPayStores,
       totalPlatformCommissionPiasters: totalCommission,
-      autoResolutionMode: nextAutoResolutionMode,
-      customerDecisionExpiresAt: nextCustomerDecisionExpiresAt,
       cancelledAt: nextCancelledAt,
+      cancelReason: nextCancelReason,
       estimatedDeliveryAt:
         activeStops.length > 0
           ? new Date(now.getTime() + computeEstimatedDeliveryMinutes(activeStops.length) * 60 * 1000)

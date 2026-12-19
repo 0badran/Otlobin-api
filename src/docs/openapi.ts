@@ -39,9 +39,10 @@ import {
 import {
   checkoutBody,
   rateOrderBody,
-  replaceStopBody,
+  substitutionDecisionBody,
 } from "../modules/orders/orders.schema.ts";
 import {
+  acceptStopBody,
   createProductBody,
   createStaffBody,
   otpBody,
@@ -135,10 +136,8 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/orders/checkout", "Orders", "Place COD multi-stop order and notify stores", true, checkoutBody);
   addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders", true);
   addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get order details & focused 3-option prompt", true);
-  addEndpoint("get", "/api/v1/orders/{id}/stops/{stopId}/alternatives", "Orders", "List open highest-rated alternative stores in same category", true);
-  addEndpoint("get", "/api/v1/orders/{id}/stops/{stopId}/match-preview", "Orders", "Auto-match items in alternative store", true);
-  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/continue", "Orders", "Continue with remaining available items/stores", true);
-  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/replace", "Orders", "Replace stalled store stop with alternative store", true, replaceStopBody);
+  addEndpoint("post", "/api/v1/orders/{id}/substitutions/{substitutionId}", "Orders", "Answer one item a store could not supply: take the substitute or take the refund", true, substitutionDecisionBody);
+  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/cancel", "Orders", "Cancel one store's part of the order before it hands the goods to the driver", true);
   addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
   addEndpoint("post", "/api/v1/orders/{id}/rate", "Orders", "Rate store(s) and driver after delivery", true, rateOrderBody);
   addEndpoint("post", "/api/v1/orders/{id}/issues", "Orders", "Report missing/damaged/expired item with photo", true);
@@ -161,8 +160,8 @@ export function buildOpenApiSpec() {
   addEndpoint("patch", "/api/v1/store/variants/{id}", "Store", "Update product variant price/discount/availability", true, updateVariantBody);
   addEndpoint("delete", "/api/v1/store/products/{id}", "Store", "Soft archive product", true);
   addEndpoint("get", "/api/v1/store/stops", "Store", "Store order board + driver status", true);
-  addEndpoint("post", "/api/v1/store/stops/{stopId}/accept", "Store", "Accept stop", true);
-  addEndpoint("post", "/api/v1/store/stops/{stopId}/report-shortage", "Store", "Report item shortage", true, shortageBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/accept", "Store", "Answer a stop: accept in full, or accept with the listed items unavailable; half the stop's value or more turns it into a rejection", true, acceptStopBody);
+  addEndpoint("post", "/api/v1/store/stops/{stopId}/report-shortage", "Store", "Report a shortage after accepting, item by item, with any substitute offered", true, shortageBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/reject", "Store", "Reject stop", true, reasonBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/emergency-cancel", "Store", "Emergency cancel accepted stop", true, reasonBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-pickup", "Store", "Verify 4-digit pickup OTP & lock customer cancel", true, otpBody);

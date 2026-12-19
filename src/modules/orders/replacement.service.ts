@@ -1,10 +1,6 @@
 import { and, eq, inArray, notInArray } from "drizzle-orm";
-import {
-  PARENT_ORDER_STATUSES,
-  STOP_STATUSES,
-  USER_ROLES,
-} from "../../config/constants.ts";
-import { db } from "../../db/index.ts";
+import { PARENT_ORDER_STATUSES, STOP_STATUSES } from "../../config/constants.ts";
+import type { DbTransaction } from "../../db/index.ts";
 import {
   orderItems,
   orderStops,
@@ -14,37 +10,161 @@ import {
   storeCategories,
   stores,
 } from "../../db/schema/index.ts";
-import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { haversineDistanceMeters } from "../../services/geo.service.ts";
-import {
-  notifyOrderAvailableForDispatch,
-  notifyStoreNewStop,
-} from "../../services/notification.service.ts";
-import {
-  getCustomerDisplayStatus,
-  getCustomerOrderOrThrow,
-  syncParentOrderTotalsAndState,
-} from "../../services/order-lifecycle.service.ts";
-import { buildPreparedStopItems, getVariantNetPrice } from "../../services/pricing.service.ts";
+import { syncParentOrderTotalsAndState } from "../../services/order-lifecycle.service.ts";
+import { buildPreparedStopItems } from "../../services/pricing.service.ts";
 import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
-import { badRequest, notFound } from "../../utils/errors.ts";
 import { formatStopCode } from "../../utils/order-code.ts";
 
-export async function getStopAlternatives(customerId: number, orderId: number, stopId: number) {
-  const order = await getCustomerOrderOrThrow(db, customerId, orderId);
+type OrderRow = typeof parentOrders.$inferSelect;
+type StopRow = typeof orderStops.$inferSelect;
 
-  const allStops = await db
+export interface ReplacementStoreMatch {
+  storeId: number;
+  storeName: string;
+  subtotalPiasters: number;
+  commissionPiasters: number;
+  driverPayStorePiasters: number;
+  items: ReturnType<typeof buildPreparedStopItems>["items"];
+}
+
+export interface MatchParams {
+  stopId: number;
+  storeId: number;
+  maxTotalPiasters: number;
+  fallbackCommissionBps: number;
+  now: Date;
+}
+
+/**
+ * Whether one store can supply everything a failed stop was carrying, at a total no higher than the
+ * customer agreed to for that stop. A store that carries only part of it is not a replacement: the
+ * order would change shape without anyone asking.
+ */
+export async function matchStopItemsAtStore(
+  tx: DbTransaction,
+  params: MatchParams,
+): Promise<ReplacementStoreMatch | null> {
+  const oldItems = await tx
     .select()
+    .from(orderItems)
+    .where(eq(orderItems.orderStopId, params.stopId));
+  const wanted = oldItems.filter((item) => !item.isRemovedByStore);
+  if (wanted.length === 0) {
+    return null;
+  }
+
+  const [targetStore] = await tx
+    .select({ store: stores, category: storeCategories })
+    .from(stores)
+    .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
+    .where(eq(stores.id, params.storeId));
+  if (!targetStore) {
+    return null;
+  }
+
+  const targetProducts = await tx
+    .select()
+    .from(products)
+    .where(
+      and(
+        eq(products.storeId, params.storeId),
+        eq(products.isArchived, false),
+        eq(products.isAvailable, true),
+      ),
+    );
+  if (targetProducts.length === 0) {
+    return null;
+  }
+
+  const targetVariants = await tx
+    .select()
+    .from(productVariants)
+    .where(
+      and(
+        inArray(
+          productVariants.productId,
+          targetProducts.map((product) => product.id),
+        ),
+        eq(productVariants.isArchived, false),
+        eq(productVariants.isAvailable, true),
+      ),
+    );
+
+  const lines = [];
+  for (const oldItem of wanted) {
+    const product =
+      (oldItem.masterProductIdSnapshot !== null
+        ? targetProducts.find((row) => row.masterProductId === oldItem.masterProductIdSnapshot)
+        : undefined) ??
+      (oldItem.barcodeSnapshot
+        ? targetProducts.find((row) => row.barcode === oldItem.barcodeSnapshot)
+        : undefined) ??
+      targetProducts.find((row) =>
+        row.name.toLowerCase().includes(oldItem.productNameSnapshot.toLowerCase()),
+      );
+
+    if (!product) {
+      return null;
+    }
+
+    const variants = targetVariants.filter((variant) => variant.productId === product.id);
+    const variant =
+      variants.find((row) => row.label === oldItem.variantLabelSnapshot) ?? variants[0];
+    if (!variant) {
+      return null;
+    }
+
+    lines.push({ quantity: oldItem.quantity, notes: oldItem.notes, product, variant });
+  }
+
+  const prepared = buildPreparedStopItems(
+    lines,
+    targetStore.store.commissionBpsOverride,
+    targetStore.category.defaultCommissionBps,
+    params.fallbackCommissionBps,
+    params.now,
+  );
+
+  // The customer must not pay more for the same order because a store let it down.
+  if (prepared.subtotalPiasters > params.maxTotalPiasters) {
+    return null;
+  }
+
+  return {
+    storeId: targetStore.store.id,
+    storeName: targetStore.store.name,
+    subtotalPiasters: prepared.subtotalPiasters,
+    commissionPiasters: prepared.commissionPiasters,
+    driverPayStorePiasters: prepared.driverPayStorePiasters,
+    items: prepared.items,
+  };
+}
+
+/**
+ * Finds the store that should take over a failed stop: same category, approved, open right now, not
+ * already in the order, carrying every item of the stop, and no dearer than what the customer was
+ * charged. Ranked by rating and then distance.
+ */
+export async function findReplacementStore(
+  tx: DbTransaction,
+  params: { order: OrderRow; stop: StopRow; fallbackCommissionBps: number; now: Date },
+): Promise<ReplacementStoreMatch | null> {
+  const [failedStore] = await tx
+    .select()
+    .from(stores)
+    .where(eq(stores.id, params.stop.storeId));
+  if (!failedStore) {
+    return null;
+  }
+
+  const orderStopRows = await tx
+    .select({ storeId: orderStops.storeId })
     .from(orderStops)
-    .where(eq(orderStops.parentOrderId, order.id));
-  const targetStop = allStops.find((s) => s.id === stopId);
-  if (!targetStop) throw notFound("Order stop not found");
+    .where(eq(orderStops.parentOrderId, params.order.id));
+  const excludedStoreIds = [...new Set(orderStopRows.map((row) => row.storeId))];
 
-  const [failedStore] = await db.select().from(stores).where(eq(stores.id, targetStop.storeId));
-  if (!failedStore) throw notFound("Store not found");
-
-  const excludedStoreIds = [...new Set(allStops.map((s) => s.storeId))];
-  const candidateRows = await db
+  const candidateRows = await tx
     .select()
     .from(stores)
     .where(
@@ -54,317 +174,169 @@ export async function getStopAlternatives(customerId: number, orderId: number, s
         notInArray(stores.id, excludedStoreIds),
       ),
     );
+  if (candidateRows.length === 0) {
+    return null;
+  }
 
-  const openMap = await computeStoreOpenMap(db, candidateRows);
-
-  return candidateRows
-    .filter((s) => openMap.get(s.id))
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      logoUrl: s.logoUrl,
-      addressText: s.addressText,
-      ratingAvg: s.ratingAvg,
-      ratingCount: s.ratingCount,
+  const openMap = await computeStoreOpenMap(tx, candidateRows, params.now);
+  const ordered = candidateRows
+    .filter((store) => openMap.get(store.id))
+    .map((store) => ({
+      store,
       distanceMeters: haversineDistanceMeters(
-        order.addressSnapshot.lat,
-        order.addressSnapshot.lng,
-        s.lat,
-        s.lng,
+        params.order.addressSnapshot.lat,
+        params.order.addressSnapshot.lng,
+        store.lat,
+        store.lng,
       ),
     }))
     .sort((a, b) => {
-      if (b.ratingAvg !== a.ratingAvg) return b.ratingAvg - a.ratingAvg;
-      if (b.ratingCount !== a.ratingCount) return b.ratingCount - a.ratingCount;
+      if (b.store.ratingAvg !== a.store.ratingAvg) return b.store.ratingAvg - a.store.ratingAvg;
+      if (b.store.ratingCount !== a.store.ratingCount) {
+        return b.store.ratingCount - a.store.ratingCount;
+      }
       return a.distanceMeters - b.distanceMeters;
     });
-}
 
-export async function previewMatchedItemsForStore(
-  customerId: number,
-  orderId: number,
-  stopId: number,
-  targetStoreId: number,
-) {
-  await getCustomerOrderOrThrow(db, customerId, orderId);
-
-  const oldItems = await db
-    .select()
-    .from(orderItems)
-    .where(eq(orderItems.orderStopId, stopId));
-
-  const targetProducts = await db
-    .select()
-    .from(products)
-    .where(
-      and(
-        eq(products.storeId, targetStoreId),
-        eq(products.isArchived, false),
-        eq(products.isAvailable, true),
-      ),
-    );
-
-  const targetProductIds = targetProducts.map((p) => p.id);
-  const targetVariants =
-    targetProductIds.length > 0
-      ? await db
-          .select()
-          .from(productVariants)
-          .where(
-            and(
-              inArray(productVariants.productId, targetProductIds),
-              eq(productVariants.isArchived, false),
-              eq(productVariants.isAvailable, true),
-            ),
-          )
-      : [];
-
-  const now = new Date();
-  const matched: unknown[] = [];
-  const unmatched: unknown[] = [];
-
-  for (const oldItem of oldItems) {
-    let candidateProduct =
-      oldItem.masterProductIdSnapshot !== null
-        ? targetProducts.find((p) => p.masterProductId === oldItem.masterProductIdSnapshot)
-        : undefined;
-
-    if (!candidateProduct && oldItem.barcodeSnapshot) {
-      candidateProduct = targetProducts.find((p) => p.barcode === oldItem.barcodeSnapshot);
-    }
-    if (!candidateProduct) {
-      const lowerName = oldItem.productNameSnapshot.toLowerCase();
-      candidateProduct = targetProducts.find((p) => p.name.toLowerCase().includes(lowerName));
-    }
-
-    const prodVariants = candidateProduct
-      ? targetVariants.filter((v) => v.productId === candidateProduct.id)
-      : [];
-    const matchingVariant =
-      prodVariants.find((v) => v.label === oldItem.variantLabelSnapshot) ?? prodVariants[0];
-
-    if (!candidateProduct || !matchingVariant) {
-      unmatched.push(oldItem);
-      continue;
-    }
-
-    const unitPrice = getVariantNetPrice(matchingVariant, now);
-
-    matched.push({
-      originalOrderItemId: oldItem.id,
-      originalName: oldItem.productNameSnapshot,
-      originalTotalPiasters: oldItem.totalPricePiasters,
-      quantity: oldItem.quantity,
-      matchedProductId: candidateProduct.id,
-      matchedProductName: candidateProduct.name,
-      matchedVariantId: matchingVariant.id,
-      matchedVariantLabel: matchingVariant.label,
-      newUnitPricePiasters: unitPrice,
-      newTotalPricePiasters: unitPrice * oldItem.quantity,
+  for (const candidate of ordered) {
+    const match = await matchStopItemsAtStore(tx, {
+      stopId: params.stop.id,
+      storeId: candidate.store.id,
+      maxTotalPiasters: params.stop.originalSubtotalPiasters,
+      fallbackCommissionBps: params.fallbackCommissionBps,
+      now: params.now,
     });
+    if (match) {
+      return match;
+    }
   }
 
-  return { matched, unmatched };
+  return null;
 }
 
-export async function continueOrderAfterStopIssue(
-  customerId: number,
-  orderId: number,
-  stopId: number,
-) {
-  const outcome = await db.transaction(async (tx) => {
-    await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
+export interface StopRejectionResult {
+  previousStatus: string;
+  newStatus: string;
+  order: OrderRow;
+  oldStoreName: string;
+  replacement: {
+    newStopId: number;
+    storeId: number;
+    storeName: string;
+    stopCode: string;
+    slaDeadlineAt: Date;
+  } | null;
+  orderCancelled: boolean;
+}
 
-    const [stop] = await tx
-      .select()
-      .from(orderStops)
-      .where(and(eq(orderStops.id, stopId), eq(orderStops.parentOrderId, orderId)))
-      .for("update");
-    if (!stop || !stop.customerResolutionPending) {
-      throw badRequest("Stop does not require customer action", "NO_ACTION_REQUIRED");
-    }
+/**
+ * Takes a stop out of the order and tries to hand the same items to another store of the same
+ * category. A rejected store earns nothing and is paid nothing. When a store is found in its place
+ * the new stop starts its own three-minute window; when none is found, or the attempts are used up,
+ * the part is dropped, its value comes off the bill and the rest of the order carries on. The whole
+ * order only dies when nothing is left of it.
+ */
+export async function rejectStopWithReplacement(
+  tx: DbTransaction,
+  params: {
+    order: OrderRow;
+    stop: StopRow;
+    replacementAttempts: number;
+    fallbackCommissionBps: number;
+    storeSlaMinutes: number;
+    reason: string;
+    reasonCode: string;
+    now: Date;
+    actorUserId?: number;
+    actorRole?: string;
+  },
+): Promise<StopRejectionResult> {
+  const now = params.now;
+  const [oldStore] = await tx
+    .select({ name: stores.name })
+    .from(stores)
+    .where(eq(stores.id, params.stop.storeId));
 
-    const nextStopStatus =
-      stop.status === STOP_STATUSES.AWAITING_CUSTOMER_ACTION
-        ? stop.subtotalPiasters > 0
-          ? STOP_STATUSES.ACCEPTED
-          : STOP_STATUSES.CUSTOMER_CANCELLED
-        : stop.status;
+  await tx
+    .update(orderStops)
+    .set({
+      status: STOP_STATUSES.REJECTED,
+      customerResolutionPending: false,
+      subtotalPiasters: 0,
+      commissionPiasters: 0,
+      driverPayStorePiasters: 0,
+      cancelReason: params.reason,
+      cancelReasonCode: params.reasonCode,
+      respondedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(orderStops.id, params.stop.id));
 
-    await tx
-      .update(orderStops)
-      .set({
-        status: nextStopStatus,
-        customerResolutionPending: false,
-        updatedAt: new Date(),
-      })
-      .where(eq(orderStops.id, stopId));
+  let replacement: StopRejectionResult["replacement"] = null;
 
-    return syncParentOrderTotalsAndState(tx, orderId, {
-      actorUserId: customerId,
-      actorRole: USER_ROLES.CUSTOMER,
-      note: "Customer opted to continue",
+  if (params.stop.replacementAttempt < params.replacementAttempts) {
+    const match = await findReplacementStore(tx, {
+      order: params.order,
+      stop: params.stop,
+      fallbackCommissionBps: params.fallbackCommissionBps,
+      now,
     });
-  });
 
-  if (outcome.newStatus === PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
-    await notifyOrderAvailableForDispatch(outcome.order);
-  }
+    if (match) {
+      const existingStops = await tx
+        .select({ sequenceOrder: orderStops.sequenceOrder })
+        .from(orderStops)
+        .where(eq(orderStops.parentOrderId, params.order.id));
+      const nextSequence = Math.max(...existingStops.map((row) => row.sequenceOrder)) + 1;
 
-  return {
-    ...outcome.order,
-    displayStatus: getCustomerDisplayStatus(outcome.order.status),
-  };
-}
+      const [newStop] = await tx
+        .insert(orderStops)
+        .values({
+          parentOrderId: params.order.id,
+          storeId: match.storeId,
+          stopCode: formatStopCode(params.order.orderNumber, nextSequence),
+          sequenceOrder: nextSequence,
+          status: STOP_STATUSES.AWAITING_STORE,
+          customerResolutionPending: false,
+          originalSubtotalPiasters: match.subtotalPiasters,
+          subtotalPiasters: match.subtotalPiasters,
+          commissionPiasters: match.commissionPiasters,
+          driverPayStorePiasters: match.driverPayStorePiasters,
+          replacementAttempt: params.stop.replacementAttempt + 1,
+          slaDeadlineAt: new Date(now.getTime() + params.storeSlaMinutes * 60 * 1000),
+        })
+        .returning();
 
-export async function replaceStalledStop(
-  customerId: number,
-  orderId: number,
-  stopId: number,
-  newStoreId: number,
-  items: Array<{ variantId: number; quantity: number; notes?: string }>,
-) {
-  const outcome = await db.transaction(async (tx) => {
-    const settings = await getPlatformSettingsRow(tx);
-    const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
+      await tx
+        .insert(orderItems)
+        .values(match.items.map((item) => ({ orderStopId: newStop.id, ...item })));
 
-    const [oldStop] = await tx
-      .select()
-      .from(orderStops)
-      .where(and(eq(orderStops.id, stopId), eq(orderStops.parentOrderId, orderId)))
-      .for("update");
-    if (!oldStop || !oldStop.customerResolutionPending) {
-      throw badRequest("Stop cannot be replaced right now", "NO_ACTION_REQUIRED");
-    }
-
-    const allExistingStops = await tx
-      .select()
-      .from(orderStops)
-      .where(eq(orderStops.parentOrderId, orderId));
-    if (allExistingStops.some((s) => s.storeId === newStoreId)) {
-      throw badRequest("Selected store is already part of this order", "DUPLICATE_STORE_IN_ORDER");
-    }
-
-    const [oldStore] = await tx.select().from(stores).where(eq(stores.id, oldStop.storeId));
-    const [newStoreRow] = await tx
-      .select({ store: stores, category: storeCategories })
-      .from(stores)
-      .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
-      .where(and(eq(stores.id, newStoreId), eq(stores.isApproved, true)));
-
-    if (!newStoreRow || !oldStore || newStoreRow.store.categoryId !== oldStore.categoryId) {
-      throw badRequest(
-        "Replacement store must be an approved store in the same category",
-        "INVALID_REPLACEMENT_STORE",
-      );
-    }
-
-    const now = new Date();
-    const openMap = await computeStoreOpenMap(tx, [newStoreRow.store], now);
-    if (!openMap.get(newStoreId)) {
-      throw badRequest("Selected replacement store is currently closed", "STORE_CLOSED");
-    }
-
-    const variantIds = items.map((i) => i.variantId);
-    if (new Set(variantIds).size !== variantIds.length) {
-      throw badRequest("Duplicate variantId entries are not allowed", "DUPLICATE_VARIANT");
-    }
-
-    const variantRows = await tx
-      .select({ variant: productVariants, product: products })
-      .from(productVariants)
-      .innerJoin(products, eq(productVariants.productId, products.id))
-      .where(and(inArray(productVariants.id, variantIds), eq(products.storeId, newStoreId)));
-
-    if (variantRows.length !== variantIds.length) {
-      throw badRequest("Some selected items do not belong to the replacement store", "INVALID_ITEMS");
-    }
-
-    const lines = items.map((reqItem) => {
-      const found = variantRows.find((r) => r.variant.id === reqItem.variantId)!;
-      return {
-        quantity: reqItem.quantity,
-        notes: reqItem.notes,
-        product: found.product,
-        variant: found.variant,
+      replacement = {
+        newStopId: newStop.id,
+        storeId: match.storeId,
+        storeName: match.storeName,
+        stopCode: newStop.stopCode,
+        slaDeadlineAt: newStop.slaDeadlineAt,
       };
-    });
+    }
+  }
 
-    const prepared = buildPreparedStopItems(
-      lines,
-      newStoreRow.store.commissionBpsOverride,
-      newStoreRow.category.defaultCommissionBps,
-      settings.fallbackCommissionBps,
-      now,
-    );
-
-    const oldStopNextStatus =
-      oldStop.status === STOP_STATUSES.AWAITING_CUSTOMER_ACTION
-        ? STOP_STATUSES.CUSTOMER_CANCELLED
-        : oldStop.status;
-
-    await tx
-      .update(orderStops)
-      .set({
-        status: oldStopNextStatus,
-        customerResolutionPending: false,
-        subtotalPiasters: 0,
-        commissionPiasters: 0,
-        driverPayStorePiasters: 0,
-        cancelReason: `Replaced with store ${newStoreRow.store.name}`,
-        updatedAt: now,
-      })
-      .where(eq(orderStops.id, oldStop.id));
-
-    const nextSequence = Math.max(...allExistingStops.map((s) => s.sequenceOrder)) + 1;
-    const [newStop] = await tx
-      .insert(orderStops)
-      .values({
-        parentOrderId: orderId,
-        storeId: newStoreId,
-        stopCode: formatStopCode(order.orderNumber, nextSequence),
-        sequenceOrder: nextSequence,
-        status: STOP_STATUSES.AWAITING_STORE,
-        customerResolutionPending: false,
-        originalSubtotalPiasters: prepared.subtotalPiasters,
-        subtotalPiasters: prepared.subtotalPiasters,
-        commissionPiasters: prepared.commissionPiasters,
-        driverPayStorePiasters: prepared.driverPayStorePiasters,
-        slaDeadlineAt: new Date(now.getTime() + settings.storeSlaMinutes * 60 * 1000),
-      })
-      .returning();
-
-    await tx.insert(orderItems).values(
-      prepared.items.map((item) => ({ orderStopId: newStop.id, ...item })),
-    );
-
-    const syncResult = await syncParentOrderTotalsAndState(tx, orderId, {
-      actorUserId: customerId,
-      actorRole: USER_ROLES.CUSTOMER,
-      note: `Replaced store ${oldStore.name} with ${newStoreRow.store.name}`,
-      now,
-    });
-
-    return { syncResult, newStop };
+  const sync = await syncParentOrderTotalsAndState(tx, params.order.id, {
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    note: replacement
+      ? `Stop ${params.stop.stopCode} moved from ${oldStore?.name ?? "store"} to ${replacement.storeName}`
+      : `Stop ${params.stop.stopCode} dropped: ${params.reason}`,
+    cancelReason: params.reason,
+    now,
   });
 
-  await notifyStoreNewStop(
-    outcome.newStop.storeId,
-    {
-      parentOrderId: outcome.syncResult.order.id,
-      orderNumber: outcome.syncResult.order.orderNumber,
-      stopId: outcome.newStop.id,
-      stopCode: outcome.newStop.stopCode,
-      slaDeadlineAt: outcome.newStop.slaDeadlineAt,
-    },
-    "Otlob In - طلب بديل جديد",
-  );
-
   return {
-    order: {
-      ...outcome.syncResult.order,
-      displayStatus: getCustomerDisplayStatus(outcome.syncResult.order.status),
-    },
-    newStop: outcome.newStop,
+    previousStatus: sync.previousStatus,
+    newStatus: sync.newStatus,
+    order: sync.order,
+    oldStoreName: oldStore?.name ?? "",
+    replacement,
+    orderCancelled: sync.newStatus === PARENT_ORDER_STATUSES.CANCELLED,
   };
 }

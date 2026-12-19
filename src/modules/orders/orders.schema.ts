@@ -1,9 +1,29 @@
 import { z } from "zod";
-import { ORDER_ISSUE_TYPES } from "../../config/constants.ts";
-import { idParamSchema, itemNotesSchema, itemQuantitySchema } from "../../utils/validation.ts";
+import { ORDER_ISSUE_TYPES, SUBSTITUTION_PREFERENCES } from "../../config/constants.ts";
+import { idParamSchema } from "../../utils/validation.ts";
 
 export const checkoutBody = z.object({
   addressId: z.number().int().positive(),
+  /**
+   * The one question the customer answers at checkout about an item a store cannot supply. It is
+   * stored on the order, so a shortage later never turns into the same question again.
+   */
+  substitutionPreference: z
+    .enum([
+      SUBSTITUTION_PREFERENCES.SUBSTITUTE,
+      SUBSTITUTION_PREFERENCES.REFUND,
+      SUBSTITUTION_PREFERENCES.ASK,
+    ])
+    .default(SUBSTITUTION_PREFERENCES.ASK),
+});
+
+export const substitutionDecisionParams = z.object({
+  id: z.coerce.number().int().positive(),
+  substitutionId: z.coerce.number().int().positive(),
+});
+
+export const substitutionDecisionBody = z.object({
+  action: z.enum(["substitute", "refund"]),
 });
 
 export const orderIdParam = idParamSchema();
@@ -11,23 +31,6 @@ export const orderIdParam = idParamSchema();
 export const orderStopParams = z.object({
   id: z.coerce.number().int().positive(),
   stopId: z.coerce.number().int().positive(),
-});
-
-export const matchPreviewQuery = z.object({
-  targetStoreId: z.coerce.number().int().positive(),
-});
-
-export const replaceStopBody = z.object({
-  newStoreId: z.number().int().positive(),
-  items: z
-    .array(
-      z.object({
-        variantId: z.number().int().positive(),
-        quantity: itemQuantitySchema,
-        notes: itemNotesSchema,
-      }),
-    )
-    .min(1),
 });
 
 export const rateOrderBody = z.object({
