@@ -1,6 +1,7 @@
 export * from "./delivery-zones.ts";
 export * from "./users.ts";
 export * from "./stores.ts";
+export * from "./shipping-companies.ts";
 export * from "./master-catalog.ts";
 export * from "./catalog.ts";
 export * from "./cart.ts";

@@ -6,14 +6,17 @@ import { db } from "../../db/index.ts";
 import { orderStops, parentOrders, stores, users } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { emitAndPushToStore, emitAndPushToUser } from "../../services/notification.service.ts";
-import { notFound } from "../../utils/errors.ts";
+import { badRequest, notFound } from "../../utils/errors.ts";
+import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import {
   assignDriverBody,
   availableOrdersQuerySchema,
   companyIdParam,
   companyOrdersQuerySchema,
+  companyPasswordBody,
   companyStatsQuerySchema,
   createCompanyDriverBody,
+  updateCompanyAddressBody,
   updateCompanyDriverBody,
 } from "./shipping-company.schema.ts";
 import {
@@ -22,9 +25,11 @@ import {
   createCompanyDriver,
   getCompanyProfile,
   getCompanyStats,
+  hasCompanyAddress,
   listAvailableOrders,
   listCompanyDrivers,
   listCompanyOrders,
+  updateCompanyAddress,
   updateCompanyDriver,
 } from "./shipping-company.service.ts";
 
@@ -36,11 +41,68 @@ shippingCompanyRoutes.get("/me", async (req, res) => {
   res.json({
     company: {
       ...company,
+      // hasDefaultPassword says the password is still the phone number, hasAddress says the address
+      // is still incomplete. Together they drive the first-login nudge; neither blocks anything.
+      hasAddress: hasCompanyAddress(company),
       driversCount: drivers.length,
       availableDriversCount: drivers.filter((d) => d.isAvailable && d.isActive).length,
     },
   });
 });
+
+/**
+ * The company sets its own password. Mirrors PATCH /driver/password: verify the current one, hash
+ * the new one, clear hasDefaultPassword, and revoke every refresh token so other devices are out.
+ */
+shippingCompanyRoutes.patch(
+  "/me/password",
+  validate({ body: companyPasswordBody }),
+  async (req, res) => {
+    const { currentPassword, newPassword } = req.body as z.infer<typeof companyPasswordBody>;
+
+    const [user] = await db.select().from(users).where(eq(users.id, req.user!.id));
+    if (!user?.passwordHash) {
+      throw badRequest("This account has no password to change", "NO_PASSWORD");
+    }
+
+    const matches = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!matches) {
+      throw badRequest("Current password is incorrect", "INVALID_PASSWORD");
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await db
+      .update(users)
+      .set({ passwordHash, hasDefaultPassword: false, updatedAt: new Date() })
+      .where(eq(users.id, user.id));
+    await revokeActiveRefreshTokens(db, user.id);
+
+    res.json({
+      message: "Password changed. Other devices have been signed out.",
+      requiresRelogin: false,
+      hasDefaultPassword: false,
+    });
+  },
+);
+
+shippingCompanyRoutes.patch(
+  "/me/address",
+  validate({ body: updateCompanyAddressBody }),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof updateCompanyAddressBody>;
+    const address = await updateCompanyAddress(req.user!.id, body);
+    res.json({
+      address: {
+        governorate: address.governorate,
+        city: address.city,
+        addressText: address.addressText,
+        lat: address.lat,
+        lng: address.lng,
+      },
+      hasAddress: hasCompanyAddress(address),
+    });
+  },
+);
 
 shippingCompanyRoutes.get("/drivers", async (req, res) => {
   const drivers = await listCompanyDrivers(req.user!.id);

@@ -185,6 +185,8 @@ export function buildOpenApiSpec() {
 
   // Shipping company
   addEndpoint("get", "/api/v1/shipping-company/me", "Shipping company", "Company profile and driver counts", true);
+  addEndpoint("patch", "/api/v1/shipping-company/me/address", "Shipping company", "Set or clear the company address", true);
+  addEndpoint("patch", "/api/v1/shipping-company/me/password", "Shipping company", "Change the company's own password", true);
   addEndpoint("get", "/api/v1/shipping-company/drivers", "Shipping company", "List the company's drivers", true);
   addEndpoint("post", "/api/v1/shipping-company/drivers", "Shipping company", "Add a driver to the company", true);
   addEndpoint("patch", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "Update a driver's status or vehicle type", true);
@@ -194,6 +196,8 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/shipping-company/orders/{id}/assign-driver", "Shipping company", "Assign one of the company's drivers to a ready order", true);
   addEndpoint("post", "/api/v1/shipping-company/orders/{id}/confirm-collection", "Shipping company", "Confirm the driver handed over the collected cash", true);
   addEndpoint("get", "/api/v1/shipping-company/stats", "Shipping company", "Sales, returns and commission owed to the app", true);
+  addEndpoint("get", "/api/v1/geo/governorates", "Geo", "The 27 Egyptian governorates for the address dropdown", true);
+  addEndpoint("get", "/api/v1/geo/reverse", "Geo", "Reverse geocode device coordinates into governorate, city and address", true);
 
   // Admin & Shipping Manager
   addEndpoint("get", "/api/v1/admin/settings", "Admin", "Get platform settings & feature flags", true);

@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { PARENT_ORDER_STATUSES, VEHICLE_TYPES } from "../../config/constants.ts";
-import { cairoDateSchema, egyptPhoneSchema, idParamSchema, passwordSchema } from "../../utils/validation.ts";
+import {
+  cairoDateSchema,
+  egyptGovernorateSchema,
+  egyptPhoneSchema,
+  idParamSchema,
+  passwordSchema,
+} from "../../utils/validation.ts";
 
 export const companyIdParam = idParamSchema();
 
@@ -8,6 +14,28 @@ export const companyIdParam = idParamSchema();
  * Name and phone are the only required fields. The account is created with the phone number as its
  * initial password; the driver changes it from their own profile.
  */
+/**
+ * Partial address update from the company's own profile. Send only what changed; an explicit null
+ * clears a field (that is how the form's "clear" and a location lookup the admin rejects work).
+ */
+export const updateCompanyAddressBody = z
+  .object({
+    governorate: egyptGovernorateSchema.nullable().optional(),
+    city: z.string().trim().min(2).max(120).nullable().optional(),
+    addressText: z.string().trim().min(2).max(255).nullable().optional(),
+    lat: z.coerce.number().min(-90).max(90).nullable().optional(),
+    lng: z.coerce.number().min(-180).max(180).nullable().optional(),
+  })
+  .refine(
+    (data) =>
+      data.governorate !== undefined ||
+      data.city !== undefined ||
+      data.addressText !== undefined ||
+      data.lat !== undefined ||
+      data.lng !== undefined,
+    { message: "Nothing to update" },
+  );
+
 export const createCompanyDriverBody = z.object({
   name: z.string().trim().min(2).max(120),
   phone: egyptPhoneSchema,
@@ -26,6 +54,12 @@ export const updateCompanyDriverBody = z
   .refine((data) => data.isActive !== undefined || data.vehicleType !== undefined, {
     message: "Nothing to update",
   });
+
+/** Same shape and rules as the driver's password change. */
+export const companyPasswordBody = z.object({
+  currentPassword: z.string().min(1).max(100),
+  newPassword: passwordSchema,
+});
 
 export const assignDriverBody = z.object({
   driverId: z.coerce.number().int().positive(),
@@ -69,9 +103,26 @@ export const companyStatsQuerySchema = z
     path: ["to"],
   });
 
-export const createShippingCompanyBody = z.object({
-  name: z.string().trim().min(2).max(120),
-  companyName: z.string().trim().min(2).max(160),
-  phone: egyptPhoneSchema,
-  password: passwordSchema,
-});
+/**
+ * Admin creates the company account. Phone is mandatory; the password may be left out, in which
+ * case the account starts on its phone number exactly like a driver account, and
+ * `hasDefaultPassword` comes back true. The address block is optional: governorate, city and the
+ * free-text address are what the form shows after a "use my current location" lookup, and lat/lng
+ * are the pin itself, sent together or not at all.
+ */
+export const createShippingCompanyBody = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    companyName: z.string().trim().min(2).max(160),
+    phone: egyptPhoneSchema,
+    password: passwordSchema.optional(),
+    governorate: egyptGovernorateSchema.optional(),
+    city: z.string().trim().min(2).max(120).optional(),
+    addressText: z.string().trim().min(2).max(255).optional(),
+    lat: z.coerce.number().min(-90).max(90).optional(),
+    lng: z.coerce.number().min(-180).max(180).optional(),
+  })
+  .refine((data) => (data.lat === undefined) === (data.lng === undefined), {
+    message: "lat and lng must be sent together",
+    path: ["lng"],
+  });

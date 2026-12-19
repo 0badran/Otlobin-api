@@ -18,6 +18,7 @@ import {
   orderStops,
   parentOrders,
   products,
+  shippingCompanyProfiles,
   stores,
   storeUsers,
   users,
@@ -293,17 +294,43 @@ adminOperationsRouter.post(
     if (existing) {
       throw conflict("Phone number is already registered", "PHONE_TAKEN");
     }
-    const passwordHash = await bcrypt.hash(body.password, 10);
-    const [company] = await db
-      .insert(users)
-      .values({
-        phone: body.phone,
-        name: body.name,
-        companyName: body.companyName,
-        passwordHash,
-        role: USER_ROLES.SHIPPING_COMPANY,
-      })
-      .returning();
+    // Omitted password means the phone number, same as a driver account. The flag records that at
+    // write time so nothing has to compare passwords later.
+    const initialPassword = body.password ?? body.phone;
+    const passwordHash = await bcrypt.hash(initialPassword, 10);
+    const hasDefaultPassword = body.password === undefined || body.password === body.phone;
+    const hasAddress =
+      body.governorate !== undefined ||
+      body.city !== undefined ||
+      body.addressText !== undefined ||
+      body.lat !== undefined;
+
+    const company = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(users)
+        .values({
+          phone: body.phone,
+          name: body.name,
+          companyName: body.companyName,
+          passwordHash,
+          role: USER_ROLES.SHIPPING_COMPANY,
+          hasDefaultPassword,
+        })
+        .returning();
+
+      if (hasAddress) {
+        await tx.insert(shippingCompanyProfiles).values({
+          userId: created.id,
+          governorate: body.governorate ?? null,
+          city: body.city ?? null,
+          addressText: body.addressText ?? null,
+          lat: body.lat ?? null,
+          lng: body.lng ?? null,
+        });
+      }
+
+      return created;
+    });
 
     res.status(201).json({
       company: {
@@ -311,6 +338,12 @@ adminOperationsRouter.post(
         name: company.name,
         companyName: company.companyName,
         phone: company.phone,
+        hasDefaultPassword: company.hasDefaultPassword,
+        governorate: body.governorate ?? null,
+        city: body.city ?? null,
+        addressText: body.addressText ?? null,
+        lat: body.lat ?? null,
+        lng: body.lng ?? null,
       },
     });
   },
@@ -324,9 +357,16 @@ adminOperationsRouter.get("/shipping-companies", async (_req, res) => {
       companyName: users.companyName,
       phone: users.phone,
       isActive: users.isActive,
+      hasDefaultPassword: users.hasDefaultPassword,
+      governorate: shippingCompanyProfiles.governorate,
+      city: shippingCompanyProfiles.city,
+      addressText: shippingCompanyProfiles.addressText,
+      lat: shippingCompanyProfiles.lat,
+      lng: shippingCompanyProfiles.lng,
       createdAt: users.createdAt,
     })
     .from(users)
+    .leftJoin(shippingCompanyProfiles, eq(shippingCompanyProfiles.userId, users.id))
     .where(eq(users.role, USER_ROLES.SHIPPING_COMPANY))
     .orderBy(desc(users.createdAt));
 

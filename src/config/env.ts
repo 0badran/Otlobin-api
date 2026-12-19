@@ -11,6 +11,8 @@ const envSchema = z.object({
     .string()
     .min(1)
     .default("OtlobIn-API/1.0 (contact@otlobin.eg)"),
+  GEOCODING_BASE_URL: z.string().url().default("https://nominatim.openstreetmap.org"),
+  GEOCODING_USER_AGENT: z.string().min(1).default("OtlobIn-API/1.0 (contact@otlobin.eg)"),
   FIREBASE_PROJECT_ID: z.string().optional().default(""),
   FIREBASE_CLIENT_EMAIL: z.string().optional().default(""),
   FIREBASE_PRIVATE_KEY: z.string().optional().default(""),

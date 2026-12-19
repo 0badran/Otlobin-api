@@ -2260,6 +2260,392 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
   });
 });
 
+test("Shipping company: optional password, address block and reverse geocoding", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const suffix = (n: number) => `${base}${n}`;
+  const phoneDefault = `015${suffix(1)}`;
+  const phoneExplicit = `012${suffix(2)}`;
+  const phoneAddressed = `011${suffix(3)}`;
+
+  await t.test("an omitted password starts the account on its phone number and is flagged", async () => {
+    const created = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "Phone Login Co", companyName: "Phone Login Co", phone: phoneDefault });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.company.hasDefaultPassword, true);
+    assert.equal(created.body.company.governorate, null);
+    assert.equal(created.body.company.lat, null);
+
+    const login = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone: phoneDefault, password: phoneDefault });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    assert.equal(login.body.user.hasDefaultPassword, true);
+
+    const token = login.body.accessToken as string;
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.company.hasDefaultPassword, true);
+    assert.equal(me.body.company.addressText, null);
+  });
+
+  await t.test("an explicit password is not the default and is not flagged", async () => {
+    const created = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Chosen Password Co",
+        companyName: "Chosen Password Co",
+        phone: phoneExplicit,
+        password: "Chosen@123456",
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.company.hasDefaultPassword, false);
+
+    const login = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone: phoneExplicit, password: "Chosen@123456" });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.user.hasDefaultPassword, false);
+  });
+
+  let addressedToken = "";
+  await t.test("the address block is stored and returned on the company profile", async () => {
+    const created = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Address Co",
+        companyName: "Address Co",
+        phone: phoneAddressed,
+        password: "Address@123456",
+        governorate: "dakahlia",
+        city: "المنصورة",
+        addressText: "شارع الجيش، أمام المستشفى",
+        lat: 31.0409,
+        lng: 31.3785,
+      });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.company.governorate, "dakahlia");
+    assert.equal(created.body.company.lat, 31.0409);
+
+    addressedToken = await loginStaff(phoneAddressed, "Address@123456");
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${addressedToken}`);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.company.governorate, "dakahlia");
+    assert.equal(me.body.company.city, "المنصورة");
+    assert.equal(me.body.company.addressText, "شارع الجيش، أمام المستشفى");
+    assert.equal(me.body.company.lat, 31.0409);
+    assert.equal(me.body.company.lng, 31.3785);
+
+    const list = await request(app)
+      .get("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`);
+    const mine = list.body.companies.find((c: { phone: string }) => c.phone === phoneAddressed);
+    assert.equal(mine.governorate, "dakahlia");
+    assert.equal(mine.city, "المنصورة");
+  });
+
+  await t.test("a bad governorate, or half a pin, is rejected", async () => {
+    const badGovernorate = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Bad Gov Co",
+        companyName: "Bad Gov Co",
+        phone: `010${suffix(4)}`,
+        governorate: "atlantis",
+      });
+    assert.equal(badGovernorate.status, 400, JSON.stringify(badGovernorate.body));
+
+    const halfPin = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Half Pin Co",
+        companyName: "Half Pin Co",
+        phone: `010${suffix(5)}`,
+        lat: 31.04,
+      });
+    assert.equal(halfPin.status, 400, JSON.stringify(halfPin.body));
+
+    const shortPassword = await request(app)
+      .post("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        name: "Short Pass Co",
+        companyName: "Short Pass Co",
+        phone: `010${suffix(6)}`,
+        password: "123",
+      });
+    assert.equal(shortPassword.status, 400, JSON.stringify(shortPassword.body));
+  });
+
+  await t.test("the governorate list is served to the admin and closed to customers", async () => {
+    const res = await request(app)
+      .get("/api/v1/geo/governorates")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.governorates.length, 27);
+    const dakahlia = res.body.governorates.find((g: { code: string }) => g.code === "dakahlia");
+    assert.equal(dakahlia.nameEn, "Dakahlia");
+    assert.equal(dakahlia.nameAr, "الدقهلية");
+
+    const customer = await loginCustomer(`011${suffix(7)}`, "عميل الجغرافيا");
+    const denied = await request(app)
+      .get("/api/v1/geo/governorates")
+      .set("Authorization", `Bearer ${customer.accessToken}`);
+    assert.equal(denied.status, 403);
+  });
+
+  await t.test("reverse geocoding fills the form from the coordinates", async () => {
+    const realFetch = globalThis.fetch;
+    let requestedUrl = "";
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      requestedUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          display_name: "شارع الجيش، نبروه، مركز طلخا، الدقهلية، مصر",
+          address: {
+            road: "شارع الجيش",
+            town: "Nabroh",
+            county: "Talkha",
+            state: "Dakahlia Governorate",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await request(app)
+        .get("/api/v1/geo/reverse?lat=31.0899&lng=31.3005")
+        .set("Authorization", `Bearer ${addressedToken}`);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.resolved, true);
+      assert.equal(res.body.governorate, "dakahlia");
+      assert.equal(res.body.city, "Nabroh");
+      assert.equal(res.body.addressText, "شارع الجيش، نبروه، مركز طلخا، الدقهلية، مصر");
+      assert.equal(res.body.lat, 31.0899);
+      assert.ok(requestedUrl.includes("nominatim.openstreetmap.org/reverse"));
+      assert.ok(requestedUrl.includes("lat=31.089900"));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  await t.test("a failed lookup still answers 200 with resolved false", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error("network down");
+    }) as typeof fetch;
+    try {
+      const res = await request(app)
+        .get("/api/v1/geo/reverse?lat=30.0444&lng=31.2357")
+        .set("Authorization", `Bearer ${addressedToken}`);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.resolved, false);
+      assert.equal(res.body.governorate, null);
+      assert.equal(res.body.city, null);
+      assert.equal(res.body.addressText, null);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    const missing = await request(app)
+      .get("/api/v1/geo/reverse?lat=30.0444")
+      .set("Authorization", `Bearer ${addressedToken}`);
+    assert.equal(missing.status, 400, JSON.stringify(missing.body));
+  });
+});
+
+test("Shipping company: first-login nudge and address editing", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const suffix = (n: number) => `${base}${n}`;
+  const phone = `015${suffix(1)}`;
+
+  const created = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ name: "Nudge Co", companyName: "Nudge Co", phone });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+
+  const login = await request(app)
+    .post("/api/v1/auth/staff/login")
+    .send({ phone, password: phone });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const token = login.body.accessToken as string;
+
+  await t.test("a fresh company is flagged as default password and no address", async () => {
+    assert.equal(login.body.user.hasDefaultPassword, true);
+    assert.equal(login.body.user.hasAddress, false);
+
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.company.hasDefaultPassword, true);
+    assert.equal(me.body.company.hasAddress, false);
+  });
+
+  await t.test("a driver login reports no address fact at all", async () => {
+    const driverPhone = `010${suffix(2)}`;
+    const makeDriver = await request(app)
+      .post("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ name: "سائق التنبيه", phone: driverPhone });
+    assert.equal(makeDriver.status, 201, JSON.stringify(makeDriver.body));
+
+    const driverLogin = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone: driverPhone, password: driverPhone });
+    assert.equal(driverLogin.status, 200, JSON.stringify(driverLogin.body));
+    assert.equal(driverLogin.body.user.hasAddress, null);
+    assert.equal(driverLogin.body.user.hasDefaultPassword, true);
+  });
+
+  await t.test("the company fills its address from its profile", async () => {
+    const partial = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ governorate: "dakahlia", city: "طلخا" });
+    assert.equal(partial.status, 200, JSON.stringify(partial.body));
+    // Governorate and city alone are not an address yet.
+    assert.equal(partial.body.hasAddress, false);
+
+    const filled = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ addressText: "شارع بورسعيد، طلخا", lat: 31.0539, lng: 31.3767 });
+    assert.equal(filled.status, 200, JSON.stringify(filled.body));
+    assert.equal(filled.body.hasAddress, true);
+    assert.equal(filled.body.address.city, "طلخا");
+
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${token}`);
+    assert.equal(me.body.company.hasAddress, true);
+    assert.equal(me.body.company.governorate, "dakahlia");
+    assert.equal(me.body.company.addressText, "شارع بورسعيد، طلخا");
+    assert.equal(me.body.company.lat, 31.0539);
+
+    const relogin = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone, password: phone });
+    assert.equal(relogin.body.user.hasAddress, true);
+    assert.equal(relogin.body.user.hasDefaultPassword, true);
+  });
+
+  await t.test("a partial edit keeps what it does not mention", async () => {
+    const res = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ city: "المنصورة" });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.address.city, "المنصورة");
+    assert.equal(res.body.address.governorate, "dakahlia");
+    assert.equal(res.body.address.addressText, "شارع بورسعيد، طلخا");
+    assert.equal(res.body.hasAddress, true);
+  });
+
+  await t.test("the address can be cleared, and a half pin is refused", async () => {
+    const halfPin = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ lat: null });
+    assert.equal(halfPin.status, 400, JSON.stringify(halfPin.body));
+
+    const badGovernorate = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ governorate: "atlantis" });
+    assert.equal(badGovernorate.status, 400, JSON.stringify(badGovernorate.body));
+
+    const empty = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({});
+    assert.equal(empty.status, 400, JSON.stringify(empty.body));
+
+    const cleared = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ governorate: null, city: null, addressText: null, lat: null, lng: null });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+    assert.equal(cleared.body.hasAddress, false);
+    assert.equal(cleared.body.address.governorate, null);
+    assert.equal(cleared.body.address.lat, null);
+  });
+
+  await t.test("the company changes its own password and signs other devices out", async () => {
+    const sessionLogin = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone, password: phone });
+    assert.equal(sessionLogin.status, 200, JSON.stringify(sessionLogin.body));
+    assert.equal(sessionLogin.body.user.hasDefaultPassword, true);
+    const sessionToken = sessionLogin.body.accessToken as string;
+    const oldRefresh = sessionLogin.body.refreshToken as string;
+    assert.ok(oldRefresh);
+
+    const wrong = await request(app)
+      .patch("/api/v1/shipping-company/me/password")
+      .set("Authorization", `Bearer ${sessionToken}`)
+      .send({ currentPassword: "not-the-password", newPassword: "Company@987654" });
+    assert.equal(wrong.status, 400, JSON.stringify(wrong.body));
+    assert.equal(wrong.body.error.code, "INVALID_PASSWORD");
+
+    const short = await request(app)
+      .patch("/api/v1/shipping-company/me/password")
+      .set("Authorization", `Bearer ${sessionToken}`)
+      .send({ currentPassword: phone, newPassword: "123" });
+    assert.equal(short.status, 400, JSON.stringify(short.body));
+
+    const changed = await request(app)
+      .patch("/api/v1/shipping-company/me/password")
+      .set("Authorization", `Bearer ${sessionToken}`)
+      .send({ currentPassword: phone, newPassword: "Company@987654" });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.equal(changed.body.hasDefaultPassword, false);
+
+    // the refresh token issued before the change is gone
+    const staleRefresh = await request(app)
+      .post("/api/v1/auth/refresh")
+      .send({ refreshToken: oldRefresh });
+    assert.equal(staleRefresh.status, 401, JSON.stringify(staleRefresh.body));
+
+    // the phone is no longer the password, the new one is
+    const oldPassword = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone, password: phone });
+    assert.equal(oldPassword.status, 401, JSON.stringify(oldPassword.body));
+
+    const fresh = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone, password: "Company@987654" });
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+    assert.equal(fresh.body.user.hasDefaultPassword, false);
+
+    const meAfter = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${fresh.body.accessToken}`);
+    assert.equal(meAfter.body.company.hasDefaultPassword, false);
+  });
+
+  await t.test("another role cannot edit a company address", async () => {
+    const customer = await loginCustomer(`011${suffix(3)}`, "عميل العنوان");
+    const denied = await request(app)
+      .patch("/api/v1/shipping-company/me/address")
+      .set("Authorization", `Bearer ${customer.accessToken}`)
+      .send({ city: "المنصورة" });
+    assert.equal(denied.status, 403);
+  });
+});
+
 test("Driver account: created by the company with the phone as password, edits profile and password", async (t) => {
   await t.test("the admin driver-creation route is gone", async () => {
     const res = await request(app)

@@ -5,6 +5,7 @@ import { db, type DbOrTx } from "../../db/index.ts";
 import { otpCodes, refreshTokens, users } from "../../db/schema/index.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
 import { sendLoginOtp } from "../../services/notification.service.ts";
+import { companyHasAddress } from "../shipping-company/shipping-company.service.ts";
 import { generateNumericOtp, hashOtp, verifyOtpHash } from "../../services/otp.service.ts";
 import {
   checkUserSessionStatus,
@@ -151,6 +152,11 @@ export async function loginStaffUser(input: {
   }
 
   const tokens = await issueSessionTokens(user, input.deviceLabel);
+  // The company dashboard nudges a fresh account to change its password and add its address.
+  // hasDefaultPassword already says the first is outstanding; hasAddress says the second is.
+  // Null for roles that have no address at all.
+  const hasAddress =
+    user.role === USER_ROLES.SHIPPING_COMPANY ? await companyHasAddress(user.id) : null;
   return {
     ...tokens,
     user: {
@@ -159,6 +165,7 @@ export async function loginStaffUser(input: {
       name: user.name,
       role: user.role,
       hasDefaultPassword: user.hasDefaultPassword,
+      hasAddress,
     },
   };
 }

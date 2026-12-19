@@ -13,6 +13,7 @@ import { authRouter } from "./modules/auth/auth.routes.ts";
 import { cartRouter } from "./modules/cart/cart.routes.ts";
 import { customerRouter } from "./modules/customer/index.ts";
 import { driverRouter } from "./modules/driver/driver.routes.ts";
+import { geoRouter } from "./modules/geo/index.ts";
 import { ordersRouter } from "./modules/orders/index.ts";
 import { storeRouter } from "./modules/store/index.ts";
 import { logger } from "./services/notification.service.ts";
@@ -54,6 +55,7 @@ export function createApp() {
   app.use("/api/v1/driver", driverRouter);
   app.use("/api/v1/shipping-company", shippingCompanyRouter);
   app.use("/api/v1/admin", adminRouter);
+  app.use("/api/v1/geo", geoRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

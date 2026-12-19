@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { CAIRO_TIMEZONE, UNIT_TYPES } from "../config/constants.ts";
+import {
+  CAIRO_TIMEZONE,
+  EGYPT_GOVERNORATES,
+  type EgyptGovernorateCode,
+  UNIT_TYPES,
+} from "../config/constants.ts";
 
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_NAIVE_DATETIME_RE = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/;
@@ -80,6 +85,13 @@ export const egyptPhoneSchema = z
   .regex(/^01[0125]\d{8}$/, "Invalid Egyptian mobile number");
 
 export const passwordSchema = z.string().min(6).max(100);
+
+const GOVERNORATE_CODES = EGYPT_GOVERNORATES.map((governorate) => governorate.code) as [
+  EgyptGovernorateCode,
+  ...EgyptGovernorateCode[],
+];
+
+export const egyptGovernorateSchema = z.enum(GOVERNORATE_CODES);
 
 export const positiveIntIdSchema = z.coerce.number().int().positive();
 

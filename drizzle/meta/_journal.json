@@ -57,6 +57,13 @@
       "when": 1797641429414,
       "tag": "0007_default_password_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797680051740,
+      "tag": "0008_shipping_company_address",
+      "breakpoints": true
     }
   ]
 }

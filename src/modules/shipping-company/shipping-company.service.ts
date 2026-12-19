@@ -12,6 +12,7 @@ import {
   orderStatusHistory,
   orderStops,
   parentOrders,
+  shippingCompanyProfiles,
   stores,
   users,
 } from "../../db/schema/index.ts";
@@ -25,14 +26,100 @@ export async function getCompanyProfile(companyId: number) {
       companyName: users.companyName,
       phone: users.phone,
       isActive: users.isActive,
+      hasDefaultPassword: users.hasDefaultPassword,
+      governorate: shippingCompanyProfiles.governorate,
+      city: shippingCompanyProfiles.city,
+      addressText: shippingCompanyProfiles.addressText,
+      lat: shippingCompanyProfiles.lat,
+      lng: shippingCompanyProfiles.lng,
       createdAt: users.createdAt,
     })
     .from(users)
+    .leftJoin(shippingCompanyProfiles, eq(shippingCompanyProfiles.userId, users.id))
     .where(and(eq(users.id, companyId), eq(users.role, USER_ROLES.SHIPPING_COMPANY)));
   if (!company) {
     throw notFound("Shipping company not found");
   }
   return company;
+}
+
+/**
+ * Whether the company has an address yet. Derived from the row rather than stored as a column:
+ * unlike a password (where only a hash exists, so the fact has to be recorded when it happens),
+ * the address fields are the fact itself, so this can never drift and clearing the address flips
+ * it back automatically. Governorate, city and the free-text address all have to be there; the
+ * pin is optional because a company can type its address without granting location access.
+ */
+export function hasCompanyAddress(
+  row: { governorate: string | null; city: string | null; addressText: string | null } | null | undefined,
+): boolean {
+  return Boolean(row?.governorate && row?.city && row?.addressText);
+}
+
+export async function companyHasAddress(companyId: number): Promise<boolean> {
+  const [row] = await db
+    .select({
+      governorate: shippingCompanyProfiles.governorate,
+      city: shippingCompanyProfiles.city,
+      addressText: shippingCompanyProfiles.addressText,
+    })
+    .from(shippingCompanyProfiles)
+    .where(eq(shippingCompanyProfiles.userId, companyId));
+  return hasCompanyAddress(row);
+}
+
+export interface CompanyAddressInput {
+  governorate?: string | null;
+  city?: string | null;
+  addressText?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+/**
+ * Partial update of the company address: only the fields present in the body change, and an
+ * explicit null clears one. lat/lng are resolved against what is stored so a single coordinate
+ * can never end up set on its own.
+ */
+export async function updateCompanyAddress(companyId: number, input: CompanyAddressInput) {
+  await getCompanyProfile(companyId);
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(shippingCompanyProfiles)
+      .where(eq(shippingCompanyProfiles.userId, companyId));
+
+    const lat = input.lat !== undefined ? input.lat : (existing?.lat ?? null);
+    const lng = input.lng !== undefined ? input.lng : (existing?.lng ?? null);
+    if ((lat === null) !== (lng === null)) {
+      throw badRequest("lat and lng must be sent together", "COORDS_PAIRED");
+    }
+
+    const values = {
+      governorate: input.governorate !== undefined ? input.governorate : (existing?.governorate ?? null),
+      city: input.city !== undefined ? input.city : (existing?.city ?? null),
+      addressText: input.addressText !== undefined ? input.addressText : (existing?.addressText ?? null),
+      lat,
+      lng,
+      updatedAt: new Date(),
+    };
+
+    if (existing) {
+      const [updated] = await tx
+        .update(shippingCompanyProfiles)
+        .set(values)
+        .where(eq(shippingCompanyProfiles.userId, companyId))
+        .returning();
+      return updated;
+    }
+
+    const [created] = await tx
+      .insert(shippingCompanyProfiles)
+      .values({ userId: companyId, ...values })
+      .returning();
+    return created;
+  });
 }
 
 export async function listCompanyDriverIds(companyId: number): Promise<number[]> {

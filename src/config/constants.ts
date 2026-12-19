@@ -171,5 +171,41 @@ export const ORDER_ISSUE_STATUSES = {
 export type OrderIssueStatus = (typeof ORDER_ISSUE_STATUSES)[keyof typeof ORDER_ISSUE_STATUSES];
 
 export const CAIRO_TIMEZONE = "Africa/Cairo";
+/**
+ * The 27 Egyptian governorates, the source for the governorate dropdown and for matching what the
+ * geocoder returns (which spells them several different ways). `aliases` only exist for matching;
+ * the app shows nameAr/nameEn.
+ */
+export const EGYPT_GOVERNORATES = [
+  { code: "cairo", nameAr: "القاهرة", nameEn: "Cairo", aliases: ["Cairo Governorate"] },
+  { code: "giza", nameAr: "الجيزة", nameEn: "Giza", aliases: ["Gizeh"] },
+  { code: "alexandria", nameAr: "الإسكندرية", nameEn: "Alexandria", aliases: ["Iskandariya"] },
+  { code: "dakahlia", nameAr: "الدقهلية", nameEn: "Dakahlia", aliases: ["Daqahlia", "Dakahleya"] },
+  { code: "sharqia", nameAr: "الشرقية", nameEn: "Sharqia", aliases: ["Sharkia", "Ash Sharqiyah"] },
+  { code: "qalyubia", nameAr: "القليوبية", nameEn: "Qalyubia", aliases: ["Qaliubiya", "Kalyoubia"] },
+  { code: "gharbia", nameAr: "الغربية", nameEn: "Gharbia", aliases: ["Gharbiya"] },
+  { code: "monufia", nameAr: "المنوفية", nameEn: "Monufia", aliases: ["Menoufia", "Monufiya"] },
+  { code: "beheira", nameAr: "البحيرة", nameEn: "Beheira", aliases: ["Behera", "Al Buhayrah"] },
+  { code: "kafr_el_sheikh", nameAr: "كفر الشيخ", nameEn: "Kafr El Sheikh", aliases: ["Kafr ash Shaykh"] },
+  { code: "damietta", nameAr: "دمياط", nameEn: "Damietta", aliases: ["Dumyat"] },
+  { code: "port_said", nameAr: "بورسعيد", nameEn: "Port Said", aliases: ["Bur Said"] },
+  { code: "ismailia", nameAr: "الإسماعيلية", nameEn: "Ismailia", aliases: ["Ismailiya"] },
+  { code: "suez", nameAr: "السويس", nameEn: "Suez", aliases: ["As Suways"] },
+  { code: "north_sinai", nameAr: "شمال سيناء", nameEn: "North Sinai", aliases: ["Shamal Sina"] },
+  { code: "south_sinai", nameAr: "جنوب سيناء", nameEn: "South Sinai", aliases: ["Janub Sina"] },
+  { code: "faiyum", nameAr: "الفيوم", nameEn: "Faiyum", aliases: ["Fayoum", "Fayyum"] },
+  { code: "beni_suef", nameAr: "بني سويف", nameEn: "Beni Suef", aliases: ["Beni Suweif", "Banī Suwayf"] },
+  { code: "minya", nameAr: "المنيا", nameEn: "Minya", aliases: ["Minia", "Al Minya"] },
+  { code: "asyut", nameAr: "أسيوط", nameEn: "Asyut", aliases: ["Assiut", "Asyout"] },
+  { code: "sohag", nameAr: "سوهاج", nameEn: "Sohag", aliases: ["Suhag", "Suhaj"] },
+  { code: "qena", nameAr: "قنا", nameEn: "Qena", aliases: ["Qina"] },
+  { code: "luxor", nameAr: "الأقصر", nameEn: "Luxor", aliases: ["Luxor Governorate"] },
+  { code: "aswan", nameAr: "أسوان", nameEn: "Aswan", aliases: ["Assuan"] },
+  { code: "red_sea", nameAr: "البحر الأحمر", nameEn: "Red Sea", aliases: ["Al Bahr al Ahmar"] },
+  { code: "new_valley", nameAr: "الوادي الجديد", nameEn: "New Valley", aliases: ["Wadi El Gedid", "Al Wadi al Jadid"] },
+  { code: "matrouh", nameAr: "مطروح", nameEn: "Matrouh", aliases: ["Matruh", "Marsa Matruh"] },
+] as const;
+export type EgyptGovernorateCode = (typeof EGYPT_GOVERNORATES)[number]["code"];
+
 export const BRAND_NAME = "Otlob In";
 export const ORDER_NUMBER_PREFIX = "OI";
