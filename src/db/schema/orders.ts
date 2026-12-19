@@ -105,6 +105,11 @@ export const orderStops = pgTable("order_stops", {
   subtotalPiasters: integer("subtotal_piasters").notNull(),
   commissionPiasters: integer("commission_piasters").notNull(),
   driverPayStorePiasters: integer("driver_pay_store_piasters").notNull(),
+  /**
+   * When the store first opened this stop. The one-minute reminder exists to wake a store that has
+   * not looked yet, so a stop that has been opened is left alone.
+   */
+  storeViewedAt: timestamp("store_viewed_at", { withTimezone: true }),
   reminder1mSentAt: timestamp("reminder_1m_sent_at", { withTimezone: true }),
   reminder3mSentAt: timestamp("reminder_3m_sent_at", { withTimezone: true }),
   slaDeadlineAt: timestamp("sla_deadline_at", { withTimezone: true }).notNull(),

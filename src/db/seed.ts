@@ -33,7 +33,7 @@ export async function seedDatabase(): Promise<void> {
       extraStoreFeePiasters: 1000,
       maxStoresPerOrder: 4,
       fallbackCommissionBps: 1000,
-      storeSlaMinutes: 3,
+      storeSlaMinutes: 5,
       substitutionDecisionMinutes: 10,
       storeReplacementAttempts: 2,
       geofenceSoftMeters: 200,

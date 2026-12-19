@@ -169,6 +169,37 @@ async function announceItemOutcomes(input: {
  * and the platform looks for another store. Below half, the listed items go through the order's
  * stored preference and the rest of the stop is accepted.
  */
+/**
+ * One stop, as the store opens it. The first look is stamped here and nowhere else: the one-minute
+ * reminder is for a store that has not seen the order yet, so opening it is what silences it.
+ */
+storeStopsRouter.get(
+  "/stops/:stopId",
+  validate({ params: stopIdParam }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const stopId = Number(req.params.stopId);
+
+    const stop = await db.transaction(async (tx) => {
+      const row = await lockOwnedStoreStop(tx, stopId, storeId);
+      if (row.storeViewedAt === null) {
+        await tx
+          .update(orderStops)
+          .set({ storeViewedAt: new Date() })
+          .where(eq(orderStops.id, stopId));
+      }
+      const [parent] = await tx
+        .select()
+        .from(parentOrders)
+        .where(eq(parentOrders.id, row.parentOrderId));
+      const items = await tx.select().from(orderItems).where(eq(orderItems.orderStopId, stopId));
+      return { ...row, storeViewedAt: row.storeViewedAt ?? new Date(), parentOrder: parent, items };
+    });
+
+    res.json({ stop });
+  },
+);
+
 storeStopsRouter.post(
   "/stops/:stopId/accept",
   validate({ params: stopIdParam, body: acceptStopBody }),

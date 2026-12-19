@@ -17,8 +17,8 @@ CREATE TABLE "order_item_substitutions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-ALTER TABLE "platform_settings" ALTER COLUMN "store_sla_minutes" SET DEFAULT 3;--> statement-breakpoint
 ALTER TABLE "order_items" ADD COLUMN "is_substituted" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "order_stops" ADD COLUMN "store_viewed_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "order_stops" ADD COLUMN "cancel_reason_code" varchar(30);--> statement-breakpoint
 ALTER TABLE "order_stops" ADD COLUMN "replacement_attempt" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE "parent_orders" ADD COLUMN "substitution_preference" varchar(20) DEFAULT 'ask' NOT NULL;--> statement-breakpoint
@@ -32,5 +32,3 @@ ALTER TABLE "order_item_substitutions" ADD CONSTRAINT "order_item_substitutions_
 CREATE UNIQUE INDEX "order_item_substitutions_item_idx" ON "order_item_substitutions" USING btree ("order_item_id");--> statement-breakpoint
 CREATE INDEX "order_item_substitutions_order_idx" ON "order_item_substitutions" USING btree ("parent_order_id");--> statement-breakpoint
 CREATE INDEX "order_item_substitutions_pending_idx" ON "order_item_substitutions" USING btree ("status","expires_at");
---> statement-breakpoint
-UPDATE "platform_settings" SET "store_sla_minutes" = 3 WHERE "id" = 1 AND "store_sla_minutes" = 5;

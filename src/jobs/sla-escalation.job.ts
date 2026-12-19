@@ -13,7 +13,11 @@ import {
 import { expirePendingItemDecisions } from "../services/substitution.service.ts";
 import { processDriverPickupNudges } from "./driver-pickup-nudge.job.ts";
 
-async function claimPendingStoreReminders(cutoff: Date, now: Date) {
+/**
+ * The one-minute reminder. It exists for a store that has not opened the stop yet, so a stop that
+ * has been opened is never claimed and never stamped: the reminder does not apply to it.
+ */
+async function claimOneMinuteReminders(cutoff: Date, now: Date) {
   return db.transaction(async (tx) => {
     const locked = await tx
       .select()
@@ -22,6 +26,7 @@ async function claimPendingStoreReminders(cutoff: Date, now: Date) {
         and(
           eq(orderStops.status, STOP_STATUSES.AWAITING_STORE),
           isNull(orderStops.reminder1mSentAt),
+          isNull(orderStops.storeViewedAt),
           lte(orderStops.createdAt, cutoff),
         ),
       )
@@ -43,27 +48,63 @@ async function claimPendingStoreReminders(cutoff: Date, now: Date) {
   });
 }
 
+/** The warning before the deadline, once, whether or not the store has opened the stop. */
+async function claimThreeMinuteWarnings(cutoff: Date, now: Date) {
+  return db.transaction(async (tx) => {
+    const locked = await tx
+      .select()
+      .from(orderStops)
+      .where(
+        and(
+          eq(orderStops.status, STOP_STATUSES.AWAITING_STORE),
+          isNull(orderStops.reminder3mSentAt),
+          lte(orderStops.createdAt, cutoff),
+        ),
+      )
+      .for("update", { skipLocked: true })
+      .limit(50);
+
+    if (locked.length > 0) {
+      await tx
+        .update(orderStops)
+        .set({ reminder3mSentAt: now, updatedAt: now })
+        .where(
+          inArray(
+            orderStops.id,
+            locked.map((stop) => stop.id),
+          ),
+        );
+    }
+    return locked;
+  });
+}
+
 /**
  * PostgreSQL-backed SLA poller using FOR UPDATE SKIP LOCKED. Three things it owns:
  *
- * 1. The one-minute nudge to a store that has not answered yet.
- * 2. The store window. When it runs out the stop counts as rejected, exactly like a refusal, so it
- *    goes through the same replacement search and the customer is told rather than asked.
+ * 1. The one-minute nudge to a store that has not opened the stop yet.
+ * 2. The warning before the deadline, and the deadline itself: a stop that gets no answer in time
+ *    counts as rejected, exactly like a refusal, so it goes through the same replacement search and
+ *    the customer is told rather than asked.
  * 3. The ten-minute window on one item a store could not supply: no answer means the item refunds
  *    itself and the order carries on.
  */
 export async function processPendingSlaEscalations(now: Date = new Date()): Promise<{
   reminders1m: number;
+  deadlineWarnings: number;
   rejectedStops: number;
   expiredItemDecisions: number;
   driverPickupNudges: number;
 }> {
   let reminders1m = 0;
+  let reminders3m = 0;
   let rejectedStops = 0;
 
-  // 1. One-minute store reminder.
+  const settings = await getPlatformSettingsRow();
+
+  // 1. One-minute reminder, only while the store has not opened the stop.
   const oneMinAgo = new Date(now.getTime() - 60 * 1000);
-  const due1m = await claimPendingStoreReminders(oneMinAgo, now);
+  const due1m = await claimOneMinuteReminders(oneMinAgo, now);
 
   for (const stop of due1m) {
     reminders1m += 1;
@@ -74,6 +115,35 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
       {
         title: "Otlob In - تذكير طلب معلق",
         body: `الطلب ${stop.stopCode} ينتظر تأكيدك منذ دقيقة`,
+        highPrioritySound: true,
+      },
+    );
+  }
+
+  // 2. The warning before the deadline. With a five-minute window it lands at three minutes; a
+  // shorter window warns a minute before its end instead of at the deadline itself.
+  const warnAtMinutes = Math.min(3, Math.max(1, settings.storeSlaMinutes - 1));
+  const warnCutoff = new Date(now.getTime() - warnAtMinutes * 60 * 1000);
+  const dueWarn = await claimThreeMinuteWarnings(warnCutoff, now);
+
+  for (const stop of dueWarn) {
+    reminders3m += 1;
+    const minutesLeft = Math.max(
+      1,
+      Math.round((stop.slaDeadlineAt.getTime() - now.getTime()) / 60000),
+    );
+    await emitAndPushToStore(
+      stop.storeId,
+      "store:sla_deadline_warning",
+      {
+        stopId: stop.id,
+        stopCode: stop.stopCode,
+        minutesLeft,
+        slaDeadlineAt: stop.slaDeadlineAt,
+      },
+      {
+        title: "Otlob In - مهلة الرد تقترب",
+        body: `باقي ${minutesLeft} دقيقة على انتهاء مهلة الطلب ${stop.stopCode}، وبعدها يُعتبر الطلب مرفوضاً.`,
         highPrioritySound: true,
       },
     );
@@ -162,6 +232,7 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
 
   return {
     reminders1m,
+    deadlineWarnings: reminders3m,
     rejectedStops,
     expiredItemDecisions: expiredItems.length,
     driverPickupNudges,

@@ -1268,9 +1268,63 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     assert.equal(owed[0].amountPiasters, 900);
   });
 
-  await t.test("the store window is three minutes and silence is a rejection", async () => {
+  await t.test("the one-minute reminder skips a store that opened the order, and the warning lands at three minutes", async () => {
+    const unopened = await makeOrder("refund", [{ variantId: vMain }]);
+    const opened = await makeOrder("refund", [{ variantId: vMain }]);
+
+    const view = await request(app)
+      .get(`/api/v1/store/stops/${opened.stops[0].id}`)
+      .set("Authorization", `Bearer ${answering.token}`);
+    assert.equal(view.status, 200, JSON.stringify(view.body));
+    assert.ok(view.body.stop.storeViewedAt);
+
+    const minute = await processPendingSlaEscalations(new Date(Date.now() + 65 * 1000));
+    assert.ok(minute.reminders1m >= 1);
+
+    const [unopenedRow] = await db
+      .select()
+      .from(orderStops)
+      .where(eq(orderStops.id, unopened.stops[0].id));
+    assert.ok(unopenedRow.reminder1mSentAt, "a store that has not looked is reminded");
+    const [openedRow] = await db
+      .select()
+      .from(orderStops)
+      .where(eq(orderStops.id, opened.stops[0].id));
+    assert.equal(openedRow.reminder1mSentAt, null, "a store that opened the order is not reminded");
+
+    const warn = await processPendingSlaEscalations(new Date(Date.now() + 3.2 * 60 * 1000));
+    assert.ok(warn.deadlineWarnings >= 1);
+    const [warnedUnopened] = await db
+      .select()
+      .from(orderStops)
+      .where(eq(orderStops.id, unopened.stops[0].id));
+    assert.ok(warnedUnopened.reminder3mSentAt);
+    // The warning is about the deadline, so it goes out whether or not the store has opened the stop.
+    const [warnedOpened] = await db
+      .select()
+      .from(orderStops)
+      .where(eq(orderStops.id, opened.stops[0].id));
+    assert.ok(warnedOpened.reminder3mSentAt);
+
+    // Both reminders are once only.
+    const again = await processPendingSlaEscalations(new Date(Date.now() + 3.5 * 60 * 1000));
+    assert.equal(
+      again.deadlineWarnings,
+      0,
+      "a warning already sent is not sent again",
+    );
+
+    // Clean up the two stops this step created so the window test below starts from a known state.
+    for (const orderId of [unopened.orderId, opened.orderId]) {
+      await request(app)
+        .post(`/api/v1/orders/${orderId}/cancel`)
+        .set("Authorization", `Bearer ${unopened.token}`);
+    }
+  });
+
+  await t.test("the store window is five minutes and silence is a rejection", async () => {
     const order = await makeOrder("refund", [{ variantId: vMain }]);
-    const pass = await processPendingSlaEscalations(new Date(Date.now() + 3.5 * 60 * 1000));
+    const pass = await processPendingSlaEscalations(new Date(Date.now() + 5.5 * 60 * 1000));
     assert.ok(pass.rejectedStops >= 1);
 
     const detail = await orderDetail(order.orderId, order.token);

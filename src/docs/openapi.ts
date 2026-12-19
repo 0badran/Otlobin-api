@@ -160,6 +160,7 @@ export function buildOpenApiSpec() {
   addEndpoint("patch", "/api/v1/store/variants/{id}", "Store", "Update product variant price/discount/availability", true, updateVariantBody);
   addEndpoint("delete", "/api/v1/store/products/{id}", "Store", "Soft archive product", true);
   addEndpoint("get", "/api/v1/store/stops", "Store", "Store order board + driver status", true);
+  addEndpoint("get", "/api/v1/store/stops/{stopId}", "Store", "One stop as the store opens it; the first look is stamped and silences the one-minute reminder", true);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/accept", "Store", "Answer a stop: accept in full, or accept with the listed items unavailable; half the stop's value or more turns it into a rejection", true, acceptStopBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/report-shortage", "Store", "Report a shortage after accepting, item by item, with any substitute offered", true, shortageBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/reject", "Store", "Reject stop", true, reasonBody);

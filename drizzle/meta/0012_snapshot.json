@@ -1,5 +1,5 @@
 {
-  "id": "e938a2dc-ffae-4206-8e89-1f1a4a77c52b",
+  "id": "c8b5d7ca-ef0d-44c6-9a68-1f5507c84cb9",
   "prevId": "a429c16b-0c97-4031-a190-3f1836299b46",
   "version": "7",
   "dialect": "postgresql",
@@ -2708,6 +2708,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "store_viewed_at": {
+          "name": "store_viewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "reminder_1m_sent_at": {
           "name": "reminder_1m_sent_at",
           "type": "timestamp with time zone",
@@ -3409,7 +3415,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 3
+          "default": 5
         },
         "customer_decision_minutes": {
           "name": "customer_decision_minutes",
