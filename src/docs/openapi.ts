@@ -10,7 +10,6 @@ import {
   banCustomerBody,
   categoryBody,
   codBlockBody,
-  createDriverBody,
   createStoreBody,
   importMasterBody,
   masterProductBody,
@@ -179,6 +178,22 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/driver/stops/{stopId}/arrive", "Driver", "Confirm arrival (200m soft geofence) & reveal 4-digit pickup OTP", true, driverLocationBody);
   addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/deliver", "Driver", "Complete COD delivery & settle debt", true);
   addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/fail-delivery", "Driver", "Fail delivery, issue Return OTPs, add debt & 2nd-strike auto-ban", true, failDeliveryBody);
+  addEndpoint("get", "/api/v1/driver/profile", "Driver", "Driver profile with photo, birthdate and derived age", true);
+  addEndpoint("patch", "/api/v1/driver/profile", "Driver", "Update optional profile fields (birthdate)", true);
+  addEndpoint("post", "/api/v1/driver/profile/photo", "Driver", "Upload the driver profile photo", true);
+  addEndpoint("patch", "/api/v1/driver/password", "Driver", "Change the account password", true);
+
+  // Shipping company
+  addEndpoint("get", "/api/v1/shipping-company/me", "Shipping company", "Company profile and driver counts", true);
+  addEndpoint("get", "/api/v1/shipping-company/drivers", "Shipping company", "List the company's drivers", true);
+  addEndpoint("post", "/api/v1/shipping-company/drivers", "Shipping company", "Add a driver to the company", true);
+  addEndpoint("patch", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "Update a driver's status or vehicle type", true);
+  addEndpoint("get", "/api/v1/shipping-company/orders/available", "Shipping company", "Ready orders no company has claimed yet", true);
+  addEndpoint("get", "/api/v1/shipping-company/orders", "Shipping company", "The company's own orders", true);
+  addEndpoint("get", "/api/v1/shipping-company/orders/{id}", "Shipping company", "Order detail with stops and store contacts", true);
+  addEndpoint("post", "/api/v1/shipping-company/orders/{id}/assign-driver", "Shipping company", "Assign one of the company's drivers to a ready order", true);
+  addEndpoint("post", "/api/v1/shipping-company/orders/{id}/confirm-collection", "Shipping company", "Confirm the driver handed over the collected cash", true);
+  addEndpoint("get", "/api/v1/shipping-company/stats", "Shipping company", "Sales, returns and commission owed to the app", true);
 
   // Admin & Shipping Manager
   addEndpoint("get", "/api/v1/admin/settings", "Admin", "Get platform settings & feature flags", true);
@@ -199,12 +214,14 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/admin/stores", "Admin", "Create store & owner user", true, createStoreBody);
   addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store or set commission override", true, updateStoreAdminBody);
   addEndpoint("patch", "/api/v1/admin/products/{id}/commission", "Admin", "Set product commission override", true, productCommissionBody);
-  addEndpoint("post", "/api/v1/admin/drivers", "Admin", "Create driver account & profile", true, createDriverBody);
   addEndpoint("post", "/api/v1/admin/orders/{id}/reassign-driver", "Admin", "Reassign driver & revoke old pickup OTPs", true, reassignDriverBody);
   addEndpoint("get", "/api/v1/admin/settlements/preview", "Admin", "Preview weekly shipping settlement", true);
   addEndpoint("post", "/api/v1/admin/settlements/close", "Admin", "Close weekly settlement period", true);
   addEndpoint("get", "/api/v1/admin/issues", "Admin", "List customer order issues", true);
   addEndpoint("get", "/api/v1/admin/returns", "Admin", "List returning and returned stops with filters", true);
+  addEndpoint("post", "/api/v1/admin/shipping-companies", "Admin", "Create a shipping company account", true);
+  addEndpoint("get", "/api/v1/admin/shipping-companies", "Admin", "List shipping companies with driver counts", true);
+  addEndpoint("patch", "/api/v1/admin/orders/{id}/approve-collection", "Admin", "Approve a collection confirmed by a shipping company", true);
   addEndpoint("patch", "/api/v1/admin/issues/{id}", "Admin", "Update/resolve customer order issue", true, updateIssueBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/ban", "Admin", "Ban/unban customer & revoke sessions", true, banCustomerBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/cod-block", "Admin", "Toggle customer COD block", true, codBlockBody);

@@ -44,7 +44,7 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
    npm run db:seed
    ```
 
-   Seeds initial platform settings, Nabroh & village delivery zones, starter categories, starter master catalog items, and initial admin/shipping manager accounts.
+   Seeds initial platform settings, Nabroh & village delivery zones, starter categories, starter master catalog items, and initial admin/shipping company accounts.
 
 5. **Start the development server:**
 

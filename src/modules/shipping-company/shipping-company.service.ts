@@ -1,0 +1,594 @@
+import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import {
+  LEDGER_ENTRY_TYPES,
+  PARENT_ORDER_STATUSES,
+  STOP_STATUSES,
+  USER_ROLES,
+} from "../../config/constants.ts";
+import { db } from "../../db/index.ts";
+import {
+  driverProfiles,
+  financialLedger,
+  orderStatusHistory,
+  orderStops,
+  parentOrders,
+  stores,
+  users,
+} from "../../db/schema/index.ts";
+import { badRequest, conflict, notFound } from "../../utils/errors.ts";
+
+export async function getCompanyProfile(companyId: number) {
+  const [company] = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      companyName: users.companyName,
+      phone: users.phone,
+      isActive: users.isActive,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(and(eq(users.id, companyId), eq(users.role, USER_ROLES.SHIPPING_COMPANY)));
+  if (!company) {
+    throw notFound("Shipping company not found");
+  }
+  return company;
+}
+
+export async function listCompanyDriverIds(companyId: number): Promise<number[]> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.shippingCompanyId, companyId), eq(users.role, USER_ROLES.DRIVER)));
+  return rows.map((r) => r.id);
+}
+
+export async function listCompanyDrivers(companyId: number) {
+  const rows = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      phone: users.phone,
+      isActive: users.isActive,
+      isBanned: users.isBanned,
+      vehicleType: driverProfiles.vehicleType,
+      isAvailable: driverProfiles.isAvailable,
+      currentLat: driverProfiles.currentLat,
+      currentLng: driverProfiles.currentLng,
+      lastLocationAt: driverProfiles.lastLocationAt,
+    })
+    .from(users)
+    .leftJoin(driverProfiles, eq(driverProfiles.userId, users.id))
+    .where(and(eq(users.shippingCompanyId, companyId), eq(users.role, USER_ROLES.DRIVER)))
+    .orderBy(asc(users.name));
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const activeCounts = await db
+    .select({ driverId: parentOrders.driverId, count: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(
+        inArray(
+          parentOrders.driverId,
+          rows.map((r) => r.id),
+        ),
+        inArray(parentOrders.status, [
+          PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+          PARENT_ORDER_STATUSES.IN_PICKUP,
+          PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY,
+          PARENT_ORDER_STATUSES.RETURNING,
+        ]),
+      ),
+    )
+    .groupBy(parentOrders.driverId);
+
+  const countMap = new Map(activeCounts.map((c) => [c.driverId, c.count]));
+  return rows.map((r) => ({ ...r, activeOrdersCount: countMap.get(r.id) ?? 0 }));
+}
+
+export async function getCompanyDriverOrThrow(companyId: number, driverId: number) {
+  const [driver] = await db
+    .select()
+    .from(users)
+    .where(
+      and(
+        eq(users.id, driverId),
+        eq(users.role, USER_ROLES.DRIVER),
+        eq(users.shippingCompanyId, companyId),
+      ),
+    );
+  if (!driver) {
+    throw notFound("Driver not found for this company");
+  }
+  return driver;
+}
+
+export async function createCompanyDriver(
+  companyId: number,
+  input: { name: string; phone: string; passwordHash: string; vehicleType: string },
+) {
+  const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.phone, input.phone));
+  if (existing) {
+    throw conflict("Phone number is already registered", "PHONE_TAKEN");
+  }
+
+  return db.transaction(async (tx) => {
+    const [user] = await tx
+      .insert(users)
+      .values({
+        phone: input.phone,
+        name: input.name,
+        passwordHash: input.passwordHash,
+        role: USER_ROLES.DRIVER,
+        shippingCompanyId: companyId,
+        hasDefaultPassword: true,
+      })
+      .returning();
+
+    const [profile] = await tx
+      .insert(driverProfiles)
+      .values({ userId: user.id, vehicleType: input.vehicleType, isAvailable: false })
+      .returning();
+
+    return { id: user.id, name: user.name, phone: user.phone, profile };
+  });
+}
+
+export async function updateCompanyDriver(
+  companyId: number,
+  driverId: number,
+  input: { isActive?: boolean; vehicleType?: string },
+) {
+  await getCompanyDriverOrThrow(companyId, driverId);
+
+  return db.transaction(async (tx) => {
+    if (input.isActive !== undefined) {
+      await tx
+        .update(users)
+        .set({
+          isActive: input.isActive,
+          tokenVersion: sql`${users.tokenVersion} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, driverId));
+    }
+    if (input.vehicleType !== undefined) {
+      await tx
+        .update(driverProfiles)
+        .set({ vehicleType: input.vehicleType })
+        .where(eq(driverProfiles.userId, driverId));
+    }
+    const [updated] = await tx.select().from(users).where(eq(users.id, driverId));
+    return { id: updated.id, name: updated.name, phone: updated.phone, isActive: updated.isActive };
+  });
+}
+
+/** Ready orders that no company has claimed yet, oldest first. */
+export async function listAvailableOrders(limit: number, offset: number) {
+  const rows = await db
+    .select({
+      id: parentOrders.id,
+      orderNumber: parentOrders.orderNumber,
+      stopsCount: parentOrders.stopsCount,
+      totalCustomerDuePiasters: parentOrders.totalCustomerDuePiasters,
+      totalDriverPayStoresPiasters: parentOrders.totalDriverPayStoresPiasters,
+      totalPlatformCommissionPiasters: parentOrders.totalPlatformCommissionPiasters,
+      baseDeliveryFeePiasters: parentOrders.baseDeliveryFeePiasters,
+      extraStopsFeePiasters: parentOrders.extraStopsFeePiasters,
+      addressSnapshot: parentOrders.addressSnapshot,
+      createdAt: parentOrders.createdAt,
+    })
+    .from(parentOrders)
+    .where(
+      and(
+        eq(parentOrders.status, PARENT_ORDER_STATUSES.READY_FOR_DRIVER),
+        isNull(parentOrders.driverId),
+      ),
+    )
+    .orderBy(asc(parentOrders.createdAt))
+    .limit(limit)
+    .offset(offset);
+
+  if (rows.length === 0) {
+    return [];
+  }
+
+  const stops = await db
+    .select({
+      parentOrderId: orderStops.parentOrderId,
+      stopId: orderStops.id,
+      stopCode: orderStops.stopCode,
+      storeId: stores.id,
+      storeName: stores.name,
+      storeAddress: stores.addressText,
+      storePhone: stores.phone,
+      storeLat: stores.lat,
+      storeLng: stores.lng,
+      driverPayStorePiasters: orderStops.driverPayStorePiasters,
+    })
+    .from(orderStops)
+    .innerJoin(stores, eq(orderStops.storeId, stores.id))
+    .where(
+      and(
+        inArray(
+          orderStops.parentOrderId,
+          rows.map((r) => r.id),
+        ),
+        eq(orderStops.status, STOP_STATUSES.ACCEPTED),
+      ),
+    );
+
+  return rows.map((order) => ({
+    ...order,
+    deliveryFeePiasters: order.baseDeliveryFeePiasters + order.extraStopsFeePiasters,
+    stops: stops
+      .filter((s) => s.parentOrderId === order.id)
+      .map(({ parentOrderId: _parentOrderId, ...rest }) => rest),
+  }));
+}
+
+export interface CompanyOrderFilters {
+  status?: string;
+  from?: Date;
+  to?: Date;
+  limit: number;
+  offset: number;
+}
+
+export async function listCompanyOrders(companyId: number, filters: CompanyOrderFilters) {
+  const driverIds = await listCompanyDriverIds(companyId);
+  if (driverIds.length === 0) {
+    return [];
+  }
+
+  const conditions = [inArray(parentOrders.driverId, driverIds)];
+  if (filters.status) {
+    conditions.push(eq(parentOrders.status, filters.status));
+  }
+  if (filters.from) {
+    conditions.push(gte(parentOrders.createdAt, filters.from));
+  }
+  if (filters.to) {
+    conditions.push(lt(parentOrders.createdAt, filters.to));
+  }
+
+  const rows = await db
+    .select({
+      id: parentOrders.id,
+      orderNumber: parentOrders.orderNumber,
+      status: parentOrders.status,
+      driverId: parentOrders.driverId,
+      driverName: users.name,
+      stopsCount: parentOrders.stopsCount,
+      subtotalPiasters: parentOrders.subtotalPiasters,
+      totalCustomerDuePiasters: parentOrders.totalCustomerDuePiasters,
+      totalPlatformCommissionPiasters: parentOrders.totalPlatformCommissionPiasters,
+      baseDeliveryFeePiasters: parentOrders.baseDeliveryFeePiasters,
+      extraStopsFeePiasters: parentOrders.extraStopsFeePiasters,
+      addressSnapshot: parentOrders.addressSnapshot,
+      createdAt: parentOrders.createdAt,
+      deliveredAt: parentOrders.deliveredAt,
+      collectionConfirmedAt: parentOrders.collectionConfirmedAt,
+      collectionApprovedAt: parentOrders.collectionApprovedAt,
+    })
+    .from(parentOrders)
+    .leftJoin(users, eq(parentOrders.driverId, users.id))
+    .where(and(...conditions))
+    .orderBy(desc(parentOrders.createdAt))
+    .limit(filters.limit)
+    .offset(filters.offset);
+
+  return rows.map((row) => ({
+    ...row,
+    deliveryFeePiasters: row.baseDeliveryFeePiasters + row.extraStopsFeePiasters,
+  }));
+}
+
+export async function assignDriverToOrder(
+  companyId: number,
+  actorUserId: number,
+  orderId: number,
+  driverId: number,
+) {
+  const result = await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, orderId))
+      .for("update");
+    if (!order) {
+      throw notFound("Order not found");
+    }
+    if (order.driverId !== null) {
+      throw conflict("Order already has a driver", "ORDER_ALREADY_ASSIGNED");
+    }
+    if (order.status !== PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
+      throw badRequest("Order is not ready for assignment", "INVALID_ORDER_STATE");
+    }
+
+    const [driver] = await tx
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.id, driverId),
+          eq(users.role, USER_ROLES.DRIVER),
+          eq(users.shippingCompanyId, companyId),
+        ),
+      );
+    if (!driver) {
+      throw notFound("Driver not found for this company");
+    }
+    if (!driver.isActive) {
+      throw badRequest("Driver is deactivated", "DRIVER_INACTIVE");
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(parentOrders)
+      .set({ driverId, status: PARENT_ORDER_STATUSES.DRIVER_ASSIGNED, updatedAt: now })
+      .where(eq(parentOrders.id, orderId))
+      .returning();
+
+    await tx.insert(orderStatusHistory).values({
+      parentOrderId: orderId,
+      actorUserId,
+      actorRole: USER_ROLES.SHIPPING_COMPANY,
+      fromStatus: order.status,
+      toStatus: PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+      note: `Assigned to driver ${driver.name}`,
+    });
+
+    const stops = await tx
+      .select({ id: orderStops.id, storeId: orderStops.storeId })
+      .from(orderStops)
+      .where(
+        and(
+          eq(orderStops.parentOrderId, orderId),
+          eq(orderStops.status, STOP_STATUSES.ACCEPTED),
+        ),
+      );
+
+    return {
+      order: updated,
+      stops,
+      customerId: order.customerId,
+      orderNumber: order.orderNumber,
+      driverName: driver.name,
+    };
+  });
+
+  return result;
+}
+
+export async function confirmOrderCollection(
+  companyId: number,
+  actorUserId: number,
+  orderId: number,
+) {
+  return db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, orderId))
+      .for("update");
+    if (!order) {
+      throw notFound("Order not found");
+    }
+
+    const driverIds = await listCompanyDriverIds(companyId);
+    if (order.driverId === null || !driverIds.includes(order.driverId)) {
+      throw notFound("Order not found for this company");
+    }
+    if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
+      throw badRequest("Only a delivered order can have its collection confirmed", "INVALID_ORDER_STATE");
+    }
+    if (order.collectionConfirmedAt !== null) {
+      throw conflict("Collection already confirmed", "COLLECTION_ALREADY_CONFIRMED");
+    }
+
+    const [updated] = await tx
+      .update(parentOrders)
+      .set({ collectionConfirmedAt: new Date(), collectionConfirmedBy: actorUserId, updatedAt: new Date() })
+      .where(eq(parentOrders.id, orderId))
+      .returning();
+
+    return updated;
+  });
+}
+
+export async function approveOrderCollection(actorUserId: number, orderId: number) {
+  return db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, orderId))
+      .for("update");
+    if (!order) {
+      throw notFound("Order not found");
+    }
+    if (order.collectionConfirmedAt === null) {
+      throw conflict("Collection has not been confirmed by the company yet", "COLLECTION_NOT_CONFIRMED");
+    }
+    if (order.collectionApprovedAt !== null) {
+      throw conflict("Collection already approved", "COLLECTION_ALREADY_APPROVED");
+    }
+
+    const [updated] = await tx
+      .update(parentOrders)
+      .set({ collectionApprovedAt: new Date(), collectionApprovedBy: actorUserId, updatedAt: new Date() })
+      .where(eq(parentOrders.id, orderId))
+      .returning();
+
+    return updated;
+  });
+}
+
+export async function getCompanyStats(companyId: number, from: Date, to: Date) {
+  const driverIds = await listCompanyDriverIds(companyId);
+
+  const empty = {
+    period: { from, to },
+    orders: { delivered: 0, returned: 0, cancelled: 0, active: 0 },
+    sales: {
+      grossSalesPiasters: 0,
+      deliveryFeesPiasters: 0,
+      commissionPiasters: 0,
+      netToCompanyPiasters: 0,
+    },
+    returns: { stops: 0, orders: 0, goodsValuePiasters: 0, lostDeliveryFeesPiasters: 0 },
+    owed: { commissionAccruedPiasters: 0, confirmedPiasters: 0, settledPiasters: 0, outstandingPiasters: 0 },
+  };
+  if (driverIds.length === 0) {
+    return empty;
+  }
+
+  const [delivered] = await db
+    .select({
+      orders: sql<number>`count(*)::int`,
+      grossSales: sql<number>`coalesce(sum(${parentOrders.subtotalPiasters}), 0)::int`,
+    })
+    .from(parentOrders)
+    .where(
+      and(
+        inArray(parentOrders.driverId, driverIds),
+        eq(parentOrders.status, PARENT_ORDER_STATUSES.DELIVERED),
+        gte(parentOrders.deliveredAt, from),
+        lt(parentOrders.deliveredAt, to),
+      ),
+    );
+
+  // The fee and the commission are read from the ledger by the company frozen on the row, on the
+  // same created_at window the weekly settlement uses, so both sides of the book agree.
+  const [ledgerRevenue] = await db
+    .select({
+      fees: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.entryType} = ${LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED}), 0)::int`,
+      commission: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${financialLedger.entryType} = ${LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED}), 0)::int`,
+    })
+    .from(financialLedger)
+    .where(
+      and(
+        eq(financialLedger.shippingCompanyId, companyId),
+        inArray(financialLedger.entryType, [
+          LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
+          LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
+        ]),
+        gte(financialLedger.createdAt, from),
+        lt(financialLedger.createdAt, to),
+      ),
+    );
+
+  const effectiveReturnDate = sql`coalesce(${orderStops.returnedAt}, ${orderStops.updatedAt})`;
+  const [returns] = await db
+    .select({
+      stops: sql<number>`count(*)::int`,
+      orders: sql<number>`count(distinct ${orderStops.parentOrderId})::int`,
+      goodsValue: sql<number>`coalesce(sum(${orderStops.subtotalPiasters}), 0)::int`,
+    })
+    .from(orderStops)
+    .innerJoin(parentOrders, eq(orderStops.parentOrderId, parentOrders.id))
+    .where(
+      and(
+        inArray(parentOrders.driverId, driverIds),
+        inArray(orderStops.status, [STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]),
+        gte(effectiveReturnDate, from),
+        lt(effectiveReturnDate, to),
+      ),
+    );
+
+  const returnedOrders = await db
+    .selectDistinct({
+      id: parentOrders.id,
+      fee: sql<number>`(${parentOrders.baseDeliveryFeePiasters} + ${parentOrders.extraStopsFeePiasters})::int`,
+    })
+    .from(orderStops)
+    .innerJoin(parentOrders, eq(orderStops.parentOrderId, parentOrders.id))
+    .where(
+      and(
+        inArray(parentOrders.driverId, driverIds),
+        inArray(orderStops.status, [STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]),
+        gte(effectiveReturnDate, from),
+        lt(effectiveReturnDate, to),
+      ),
+    );
+
+  const [cancelled] = await db
+    .select({ orders: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(
+        inArray(parentOrders.driverId, driverIds),
+        eq(parentOrders.status, PARENT_ORDER_STATUSES.CANCELLED),
+        gte(parentOrders.cancelledAt, from),
+        lt(parentOrders.cancelledAt, to),
+      ),
+    );
+
+  const [active] = await db
+    .select({ orders: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(
+        inArray(parentOrders.driverId, driverIds),
+        inArray(parentOrders.status, [
+          PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+          PARENT_ORDER_STATUSES.IN_PICKUP,
+          PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY,
+          PARENT_ORDER_STATUSES.RETURNING,
+        ]),
+      ),
+    );
+
+  const [owed] = await db
+    .select({
+      accrued: sql<number>`coalesce(sum(${financialLedger.amountPiasters}), 0)::int`,
+      confirmed: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${parentOrders.collectionConfirmedAt} is not null and ${parentOrders.collectionApprovedAt} is null), 0)::int`,
+      settled: sql<number>`coalesce(sum(${financialLedger.amountPiasters}) filter (where ${parentOrders.collectionApprovedAt} is not null), 0)::int`,
+    })
+    .from(financialLedger)
+    .innerJoin(parentOrders, eq(financialLedger.parentOrderId, parentOrders.id))
+    .where(
+      and(
+        eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+        eq(financialLedger.shippingCompanyId, companyId),
+      ),
+    );
+
+  const grossSalesPiasters = delivered?.grossSales ?? 0;
+  const deliveryFeesPiasters = ledgerRevenue?.fees ?? 0;
+  const commissionPiasters = ledgerRevenue?.commission ?? 0;
+  const lostDeliveryFeesPiasters = returnedOrders.reduce((sum, r) => sum + Number(r.fee), 0);
+  const commissionAccruedPiasters = owed?.accrued ?? 0;
+  const settledPiasters = owed?.settled ?? 0;
+
+  return {
+    period: { from, to },
+    orders: {
+      delivered: delivered?.orders ?? 0,
+      returned: returns?.orders ?? 0,
+      cancelled: cancelled?.orders ?? 0,
+      active: active?.orders ?? 0,
+    },
+    sales: {
+      grossSalesPiasters,
+      deliveryFeesPiasters,
+      commissionPiasters,
+      netToCompanyPiasters: deliveryFeesPiasters - commissionPiasters,
+    },
+    returns: {
+      stops: returns?.stops ?? 0,
+      orders: returns?.orders ?? 0,
+      goodsValuePiasters: returns?.goodsValue ?? 0,
+      lostDeliveryFeesPiasters,
+    },
+    owed: {
+      commissionAccruedPiasters,
+      confirmedPiasters: owed?.confirmed ?? 0,
+      settledPiasters,
+      outstandingPiasters: commissionAccruedPiasters - settledPiasters,
+    },
+  };
+}

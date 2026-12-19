@@ -114,15 +114,6 @@ export const productCommissionBody = z.object({
   commissionBpsOverride: z.number().int().min(0).max(5000).nullable(),
 });
 
-export const createDriverBody = z.object({
-  name: z.string().trim().min(2).max(120),
-  phone: egyptPhoneSchema,
-  password: passwordSchema,
-  vehicleType: z
-    .enum([VEHICLE_TYPES.BICYCLE, VEHICLE_TYPES.MOTORCYCLE, VEHICLE_TYPES.CAR])
-    .default(VEHICLE_TYPES.MOTORCYCLE),
-});
-
 export const reassignDriverBody = z.object({ newDriverId: z.number().int().positive() });
 
 const settlementRangeBase = z.object({

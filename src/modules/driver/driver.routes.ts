@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
@@ -9,15 +10,22 @@ import {
   orderStops,
   parentOrders,
   stores,
+  users,
 } from "../../db/schema/index.ts";
 import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts";
+import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
+import { saveCompressedImage } from "../../services/image.service.ts";
 import { getOrderDeliveryFeeTotal } from "../../services/pricing.service.ts";
 import { getSocketIO } from "../../realtime/socket.ts";
-import { notFound } from "../../utils/errors.ts";
+import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
+import { badRequest, notFound } from "../../utils/errors.ts";
+import { ageFromBirthDate } from "../../utils/validation.ts";
 import {
   driverAvailabilityBody,
   driverLocationBody,
+  driverPasswordBody,
+  driverProfileBody,
   driverStopIdParam,
   failDeliveryBody,
   parentOrderIdParam,
@@ -94,6 +102,99 @@ driverRouter.post("/location", validate({ body: driverLocationBody }), async (re
     }
   }
   res.json({ driverProfile: profile });
+});
+
+driverRouter.get("/profile", async (req, res) => {
+  const [row] = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      phone: users.phone,
+      hasDefaultPassword: users.hasDefaultPassword,
+      vehicleType: driverProfiles.vehicleType,
+      isAvailable: driverProfiles.isAvailable,
+      photoUrl: driverProfiles.photoUrl,
+      birthDate: driverProfiles.birthDate,
+      currentLat: driverProfiles.currentLat,
+      currentLng: driverProfiles.currentLng,
+      lastLocationAt: driverProfiles.lastLocationAt,
+    })
+    .from(users)
+    .leftJoin(driverProfiles, eq(driverProfiles.userId, users.id))
+    .where(eq(users.id, req.user!.id));
+
+  if (!row) {
+    throw notFound("Driver profile not found");
+  }
+
+  res.json({
+    profile: { ...row, age: row.birthDate ? ageFromBirthDate(row.birthDate) : null },
+  });
+});
+
+driverRouter.patch("/profile", validate({ body: driverProfileBody }), async (req, res) => {
+  const body = req.body as z.infer<typeof driverProfileBody>;
+
+  if (body.birthDate !== undefined) {
+    await db
+      .update(driverProfiles)
+      .set({ birthDate: body.birthDate })
+      .where(eq(driverProfiles.userId, req.user!.id));
+  }
+
+  const [profile] = await db
+    .select()
+    .from(driverProfiles)
+    .where(eq(driverProfiles.userId, req.user!.id));
+
+  res.json({
+    profile: {
+      userId: req.user!.id,
+      photoUrl: profile?.photoUrl ?? null,
+      birthDate: profile?.birthDate ?? null,
+      age: profile?.birthDate ? ageFromBirthDate(profile.birthDate) : null,
+      vehicleType: profile?.vehicleType ?? null,
+      isAvailable: profile?.isAvailable ?? false,
+    },
+  });
+});
+
+driverRouter.post("/profile/photo", imageUpload.single("photo"), async (req, res) => {
+  if (!req.file) {
+    throw badRequest("No photo uploaded", "MISSING_FILE");
+  }
+  const photoUrl = await saveCompressedImage(req.file.buffer, "drivers");
+  await db
+    .update(driverProfiles)
+    .set({ photoUrl })
+    .where(eq(driverProfiles.userId, req.user!.id));
+  res.json({ photoUrl });
+});
+
+driverRouter.patch("/password", validate({ body: driverPasswordBody }), async (req, res) => {
+  const { currentPassword, newPassword } = req.body as z.infer<typeof driverPasswordBody>;
+
+  const [user] = await db.select().from(users).where(eq(users.id, req.user!.id));
+  if (!user?.passwordHash) {
+    throw badRequest("This account has no password to change", "NO_PASSWORD");
+  }
+
+  const matches = await bcrypt.compare(currentPassword, user.passwordHash);
+  if (!matches) {
+    throw badRequest("Current password is incorrect", "INVALID_PASSWORD");
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  await db
+    .update(users)
+    .set({ passwordHash, hasDefaultPassword: false, updatedAt: new Date() })
+    .where(eq(users.id, user.id));
+  await revokeActiveRefreshTokens(db, user.id);
+
+  res.json({
+    message: "Password changed. Other devices have been signed out.",
+    requiresRelogin: false,
+  });
 });
 
 driverRouter.get("/orders/available", async (_req, res) => {

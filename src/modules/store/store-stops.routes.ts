@@ -23,7 +23,7 @@ import { validate } from "../../middlewares/validate.middleware.ts";
 import {
   emitAndPushToUser,
   notifyCustomerActionRequired,
-  notifyDriversOrderReady,
+  notifyOrderAvailableForDispatch,
 } from "../../services/notification.service.ts";
 import {
   isStopDropped,
@@ -132,7 +132,7 @@ storeStopsRouter.post("/stops/:stopId/accept", validate({ params: stopIdParam })
   });
 
   if (outcome.newStatus === PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
-    notifyDriversOrderReady(outcome.order);
+    await notifyOrderAvailableForDispatch(outcome.order);
     await emitAndPushToUser(
       outcome.order.customerId,
       "order:status_changed",

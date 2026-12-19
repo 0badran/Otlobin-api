@@ -3,7 +3,7 @@ import { getMessaging, type Messaging } from "firebase-admin/messaging";
 import { and, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 import { env } from "../config/env.ts";
-import { BRAND_NAME, PARENT_ORDER_STATUSES } from "../config/constants.ts";
+import { BRAND_NAME, PARENT_ORDER_STATUSES, USER_ROLES } from "../config/constants.ts";
 import { db } from "../db/index.ts";
 import { deviceTokens, storeUsers, users } from "../db/schema/index.ts";
 import { getSocketIO } from "../realtime/socket.ts";
@@ -180,7 +180,7 @@ export async function emitAndPushToAdmins(
     const admins = await db
       .select({ id: users.id })
       .from(users)
-      .where(inArray(users.role, ["admin", "shipping_manager"]));
+      .where(inArray(users.role, [USER_ROLES.ADMIN, USER_ROLES.SHIPPING_COMPANY]));
     await sendPushToUsers({
       userIds: admins.map((a) => a.id),
       title: push.title,
@@ -220,6 +220,47 @@ export function notifyDriversOrderReady(order: { id: number; orderNumber: string
   emitToDrivers("order:ready", {
     parentOrderId: order.id,
     orderNumber: order.orderNumber,
+  });
+}
+
+/**
+ * Announces a newly available order to every active shipping company, plus the driver pool.
+ * Socket for dashboards that are open, FCM for the ones that are not. Call this wherever an
+ * order reaches ready_for_driver so a new call site cannot forget the company side.
+ */
+export async function notifyOrderAvailableForDispatch(order: {
+  id: number;
+  orderNumber: string;
+  stopsCount: number;
+  baseDeliveryFeePiasters: number;
+  extraStopsFeePiasters: number;
+}): Promise<void> {
+  notifyDriversOrderReady(order);
+
+  const deliveryFeePiasters = order.baseDeliveryFeePiasters + order.extraStopsFeePiasters;
+  const payload = {
+    parentOrderId: order.id,
+    orderNumber: order.orderNumber,
+    stopsCount: order.stopsCount,
+    deliveryFeePiasters,
+  };
+
+  const io = getSocketIO();
+  if (io) {
+    io.to("shipping_companies").emit("company:order_available", payload);
+  }
+
+  const companies = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, USER_ROLES.SHIPPING_COMPANY), eq(users.isActive, true)));
+
+  await sendPushToUsers({
+    userIds: companies.map((c) => c.id),
+    title: "Otlob In - طلب جديد متاح",
+    body: `طلب ${order.orderNumber} متاح للتعيين - ${order.stopsCount} محل، رسوم التوصيل ${deliveryFeePiasters / 100} ج.`,
+    highPrioritySound: true,
+    data: { event: "company:order_available", payload: JSON.stringify(payload) },
   });
 }
 

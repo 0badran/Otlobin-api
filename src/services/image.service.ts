@@ -11,7 +11,7 @@ import { badRequest } from "../utils/errors.ts";
  */
 export async function saveCompressedImage(
   buffer: Buffer,
-  subFolder: "products" | "issues" | "categories" | "stores" = "products",
+  subFolder: "products" | "issues" | "categories" | "stores" | "drivers" = "products",
 ): Promise<string> {
   let metadata: Metadata;
   try {

@@ -31,6 +31,37 @@ export function parseCairoIsoDate(input: string): Date {
   throw new Error("Invalid ISO 8601 date or datetime");
 }
 
+/**
+ * Whole years between a date-only birthdate and today on the Cairo calendar.
+ * Date-only arithmetic, so no timezone or DST drift.
+ */
+export function ageFromBirthDate(birthDate: string): number {
+  const birth = Temporal.PlainDate.from(birthDate);
+  const today = Temporal.Now.plainDateISO(CAIRO_TIMEZONE);
+  return today.since(birth, { largestUnit: "years" }).years;
+}
+
+export const MIN_DRIVER_AGE_YEARS = 16;
+export const MAX_DRIVER_AGE_YEARS = 80;
+
+/** A real calendar date, not in the future, implying an age a driver can plausibly have. */
+export const birthDateSchema = z.string().refine((val) => {
+  if (!ISO_DATE_ONLY_RE.test(val)) {
+    return false;
+  }
+  let birth: Temporal.PlainDate;
+  try {
+    birth = Temporal.PlainDate.from(val);
+  } catch {
+    return false;
+  }
+  const age = ageFromBirthDate(val);
+  if (birth.toString() !== val) {
+    return false;
+  }
+  return age >= MIN_DRIVER_AGE_YEARS && age <= MAX_DRIVER_AGE_YEARS;
+}, `Expected a real date of birth implying an age between ${MIN_DRIVER_AGE_YEARS} and ${MAX_DRIVER_AGE_YEARS}`);
+
 export const cairoDateSchema = z.string().transform((val, ctx) => {
   try {
     return parseCairoIsoDate(val);

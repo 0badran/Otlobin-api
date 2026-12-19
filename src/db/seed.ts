@@ -245,14 +245,15 @@ export async function seedDatabase(): Promise<void> {
     })
     .onConflictDoNothing({ target: users.phone });
 
-  const shippingPasswordHash = await bcrypt.hash("Shipping@123456", 10);
+  const companyPasswordHash = await bcrypt.hash("Shipping@123456", 10);
   await db
     .insert(users)
     .values({
       phone: "01000000002",
-      name: "Nabroh Shipping Manager",
-      passwordHash: shippingPasswordHash,
-      role: USER_ROLES.SHIPPING_MANAGER,
+      name: "Nabroh Shipping",
+      companyName: "Nabroh Shipping",
+      passwordHash: companyPasswordHash,
+      role: USER_ROLES.SHIPPING_COMPANY,
     })
     .onConflictDoNothing({ target: users.phone });
 }

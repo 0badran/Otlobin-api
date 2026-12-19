@@ -8,6 +8,7 @@ import { env, getCorsOrigin } from "./config/env.ts";
 import { buildOpenApiSpec } from "./docs/openapi.ts";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware.ts";
 import { adminRouter } from "./modules/admin/index.ts";
+import { shippingCompanyRouter } from "./modules/shipping-company/index.ts";
 import { authRouter } from "./modules/auth/auth.routes.ts";
 import { cartRouter } from "./modules/cart/cart.routes.ts";
 import { customerRouter } from "./modules/customer/index.ts";
@@ -51,6 +52,7 @@ export function createApp() {
   app.use("/api/v1/orders", ordersRouter);
   app.use("/api/v1/store", storeRouter);
   app.use("/api/v1/driver", driverRouter);
+  app.use("/api/v1/shipping-company", shippingCompanyRouter);
   app.use("/api/v1/admin", adminRouter);
 
   app.use(notFoundHandler);

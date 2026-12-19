@@ -213,6 +213,11 @@ export async function completeOrderDelivery(driverId: number, parentOrderId: num
       .returning();
 
     const deliveryFeeTotal = getOrderDeliveryFeeTotal(order);
+    const [driverRow] = await tx
+      .select({ shippingCompanyId: users.shippingCompanyId })
+      .from(users)
+      .where(eq(users.id, driverId));
+    const shippingCompanyId = driverRow?.shippingCompanyId ?? null;
     const ledgerEntries: Array<typeof financialLedger.$inferInsert> = [
       {
         parentOrderId,
@@ -226,6 +231,7 @@ export async function completeOrderDelivery(driverId: number, parentOrderId: num
       {
         parentOrderId,
         driverId,
+        shippingCompanyId,
         accountScope: "platform",
         entryType: LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
         amountPiasters: order.totalPlatformCommissionPiasters,
@@ -234,10 +240,11 @@ export async function completeOrderDelivery(driverId: number, parentOrderId: num
       {
         parentOrderId,
         driverId,
+        shippingCompanyId,
         accountScope: "shipping",
         entryType: LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
         amountPiasters: deliveryFeeTotal,
-        note: `Shipping delivery fee for ${order.orderNumber}`,
+        note: `Shipping company delivery fee for ${order.orderNumber}`,
       },
     ];
 
@@ -336,6 +343,12 @@ export async function failOrderDelivery(
       returnOtps.push({ stopId: stop.id, storeId: stop.storeId, stopCode: stop.stopCode, returnCode: code });
     }
 
+    const [driverRow] = await tx
+      .select({ shippingCompanyId: users.shippingCompanyId })
+      .from(users)
+      .where(eq(users.id, driverId));
+    const shippingCompanyId = driverRow?.shippingCompanyId ?? null;
+
     let customerAutoBanned = false;
     let addedDebtPiasters = 0;
     const isCustomerFault =
@@ -365,6 +378,7 @@ export async function failOrderDelivery(
             parentOrderId,
             driverId,
             customerId: customer.id,
+            shippingCompanyId,
             accountScope: "shipping",
             entryType: LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
             amountPiasters: deliveryFee,

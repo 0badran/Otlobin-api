@@ -2,7 +2,7 @@ export const USER_ROLES = {
   CUSTOMER: "customer",
   STORE_USER: "store_user",
   DRIVER: "driver",
-  SHIPPING_MANAGER: "shipping_manager",
+  SHIPPING_COMPANY: "shipping_company",
   ADMIN: "admin",
 } as const;
 export type UserRole = (typeof USER_ROLES)[keyof typeof USER_ROLES];
@@ -140,13 +140,15 @@ export const LEDGER_ENTRY_TYPES = {
 export type LedgerEntryType = (typeof LEDGER_ENTRY_TYPES)[keyof typeof LEDGER_ENTRY_TYPES];
 
 /**
- * Ledger entry types settled by weekly_settlements (platform & shipping realized revenue).
- * Driver cash custody entries (customer_collect_cash, store_payout_cash, store_payout_reversed)
- * and open customer receivables (customer_debt_added) intentionally remain settlement_id = NULL here.
+ * Ledger entry types settled by weekly_settlements: what the shipping companies owe the platform.
+ * That is the platform commission plus any customer debt collected on its behalf.
+ * The delivery fee is the shipping company's own revenue, so delivery_fee_accrued never settles to
+ * the platform and keeps settlement_id = NULL. Driver cash custody entries (customer_collect_cash,
+ * store_payout_cash, store_payout_reversed) and open receivables (customer_debt_added) likewise
+ * stay unsettled.
  */
 export const WEEKLY_SETTLEMENT_ENTRY_TYPES = [
   LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
-  LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED,
   LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED,
 ] as const;
 

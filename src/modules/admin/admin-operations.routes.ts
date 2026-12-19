@@ -32,13 +32,14 @@ import {
   revokePendingStopPickupOtps,
 } from "../../services/order-lifecycle.service.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
+import { createShippingCompanyBody } from "../shipping-company/shipping-company.schema.ts";
+import { approveOrderCollection } from "../shipping-company/shipping-company.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
   banCustomerBody,
   closeSettlementBody,
   codBlockBody,
-  createDriverBody,
   createStoreBody,
   productCommissionBody,
   reassignDriverBody,
@@ -164,11 +165,10 @@ async function aggregateSettlementMetrics(
   }
 
   const commissionAccrued = byType.get(LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED) ?? 0;
-  const totalShippingDeliveryFeePiasters = byType.get(LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED) ?? 0;
   const totalCustomerDebtCollectedPiasters =
     byType.get(LEDGER_ENTRY_TYPES.CUSTOMER_DEBT_SETTLED) ?? 0;
-  const netDueToPlatformPiasters =
-    commissionAccrued + totalShippingDeliveryFeePiasters + totalCustomerDebtCollectedPiasters;
+  // The delivery fee is the shipping company's revenue, not the platform's, so it never enters here.
+  const netDueToPlatformPiasters = commissionAccrued + totalCustomerDebtCollectedPiasters;
 
   return {
     periodStart: from,
@@ -176,7 +176,6 @@ async function aggregateSettlementMetrics(
     totalOrdersCount,
     totalGrossSalesPiasters,
     totalPlatformCommissionPiasters: commissionAccrued,
-    totalShippingDeliveryFeePiasters,
     totalCustomerDebtCollectedPiasters,
     netDueToPlatformPiasters,
   };
@@ -281,26 +280,84 @@ adminOperationsRouter.patch(
   },
 );
 
-adminOperationsRouter.post("/drivers", validate({ body: createDriverBody }), async (req, res) => {
-  const body = req.body as z.infer<typeof createDriverBody>;
-  const passwordHash = await bcrypt.hash(body.password, 10);
-
-  const created = await db.transaction(async (tx) => {
-    const [user] = await tx
+adminOperationsRouter.post(
+  "/shipping-companies",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ body: createShippingCompanyBody }),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof createShippingCompanyBody>;
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phone, body.phone));
+    if (existing) {
+      throw conflict("Phone number is already registered", "PHONE_TAKEN");
+    }
+    const passwordHash = await bcrypt.hash(body.password, 10);
+    const [company] = await db
       .insert(users)
-      .values({ phone: body.phone, name: body.name, passwordHash, role: USER_ROLES.DRIVER })
+      .values({
+        phone: body.phone,
+        name: body.name,
+        companyName: body.companyName,
+        passwordHash,
+        role: USER_ROLES.SHIPPING_COMPANY,
+      })
       .returning();
 
-    const [profile] = await tx
-      .insert(driverProfiles)
-      .values({ userId: user.id, vehicleType: body.vehicleType, isAvailable: true })
-      .returning();
+    res.status(201).json({
+      company: {
+        id: company.id,
+        name: company.name,
+        companyName: company.companyName,
+        phone: company.phone,
+      },
+    });
+  },
+);
 
-    return { driver: { id: user.id, phone: user.phone, name: user.name, role: user.role }, profile };
+adminOperationsRouter.get("/shipping-companies", async (_req, res) => {
+  const companies = await db
+    .select({
+      id: users.id,
+      name: users.name,
+      companyName: users.companyName,
+      phone: users.phone,
+      isActive: users.isActive,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.role, USER_ROLES.SHIPPING_COMPANY))
+    .orderBy(desc(users.createdAt));
+
+  const driverCounts = await db
+    .select({ companyId: users.shippingCompanyId, count: sql<number>`count(*)::int` })
+    .from(users)
+    .where(eq(users.role, USER_ROLES.DRIVER))
+    .groupBy(users.shippingCompanyId);
+
+  const countMap = new Map(driverCounts.map((c) => [c.companyId, c.count]));
+  res.json({
+    companies: companies.map((c) => ({ ...c, driversCount: countMap.get(c.id) ?? 0 })),
   });
-
-  res.status(201).json(created);
 });
+
+adminOperationsRouter.patch(
+  "/orders/:id/approve-collection",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const order = await approveOrderCollection(req.user!.id, Number(req.params.id));
+    res.json({
+      order: {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        collectionConfirmedAt: order.collectionConfirmedAt,
+        collectionApprovedAt: order.collectionApprovedAt,
+      },
+    });
+  },
+);
 
 adminOperationsRouter.post(
   "/orders/:id/reassign-driver",

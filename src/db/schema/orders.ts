@@ -57,6 +57,14 @@ export const parentOrders = pgTable("parent_orders", {
   selfCancelLockedAt: timestamp("self_cancel_locked_at", { withTimezone: true }),
   estimatedDeliveryAt: timestamp("estimated_delivery_at", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  collectionConfirmedAt: timestamp("collection_confirmed_at", { withTimezone: true }),
+  collectionConfirmedBy: integer("collection_confirmed_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  collectionApprovedAt: timestamp("collection_approved_at", { withTimezone: true }),
+  collectionApprovedBy: integer("collection_approved_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

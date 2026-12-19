@@ -22,6 +22,41 @@
       "when": 1797632161101,
       "tag": "0002_illegal_monster_badoon",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797638025508,
+      "tag": "0003_shipping_company_model",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797638302477,
+      "tag": "0004_shipping_company_collection",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797640135422,
+      "tag": "0005_shipping_company_fee_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797641089952,
+      "tag": "0006_driver_profile_photo_birthdate",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797641429414,
+      "tag": "0007_default_password_flag",
+      "breakpoints": true
     }
   ]
 }

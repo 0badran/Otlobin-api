@@ -17,7 +17,7 @@ import {
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { haversineDistanceMeters } from "../../services/geo.service.ts";
 import {
-  notifyDriversOrderReady,
+  notifyOrderAvailableForDispatch,
   notifyStoreNewStop,
 } from "../../services/notification.service.ts";
 import {
@@ -208,7 +208,7 @@ export async function continueOrderAfterStopIssue(
   });
 
   if (outcome.newStatus === PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
-    notifyDriversOrderReady(outcome.order);
+    await notifyOrderAvailableForDispatch(outcome.order);
   }
 
   return {

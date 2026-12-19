@@ -17,7 +17,7 @@ import {
   emitAndPushToUser,
   logger,
   notifyCustomerActionRequired,
-  notifyDriversOrderReady,
+  notifyOrderAvailableForDispatch,
 } from "../services/notification.service.ts";
 import { syncParentOrderTotalsAndState } from "../services/order-lifecycle.service.ts";
 
@@ -277,7 +277,7 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
     if (outcome) {
       resolvedCustomerOrders += 1;
       if (outcome.newStatus === PARENT_ORDER_STATUSES.READY_FOR_DRIVER) {
-        notifyDriversOrderReady(outcome.order);
+        await notifyOrderAvailableForDispatch(outcome.order);
         await emitAndPushToUser(
           outcome.order.customerId,
           "order:auto_proceeded",

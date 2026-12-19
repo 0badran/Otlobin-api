@@ -13,6 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "node --env-file=.env src/db/seed.ts",
+    "db:delete-legacy-drivers": "node --env-file=.env src/db/delete-legacy-drivers.ts",
     "test": "NODE_ENV=test UPLOAD_DIR=/tmp/otlob-in-test-uploads node --env-file=.env --test tests/**/*.test.ts"
   },
   "dependencies": {

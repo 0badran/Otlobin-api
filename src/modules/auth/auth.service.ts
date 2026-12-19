@@ -153,7 +153,13 @@ export async function loginStaffUser(input: {
   const tokens = await issueSessionTokens(user, input.deviceLabel);
   return {
     ...tokens,
-    user: { id: user.id, phone: user.phone, name: user.name, role: user.role },
+    user: {
+      id: user.id,
+      phone: user.phone,
+      name: user.name,
+      role: user.role,
+      hasDefaultPassword: user.hasDefaultPassword,
+    },
   };
 }
 

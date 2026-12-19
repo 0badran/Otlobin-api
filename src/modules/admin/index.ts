@@ -7,7 +7,7 @@ import { adminOperationsRouter } from "./admin-operations.routes.ts";
 
 export const adminRouter = Router();
 
-adminRouter.use(requireAuth, requireRoles(USER_ROLES.ADMIN, USER_ROLES.SHIPPING_MANAGER));
+adminRouter.use(requireAuth, requireRoles(USER_ROLES.ADMIN, USER_ROLES.SHIPPING_COMPANY));
 adminRouter.use(adminConfigRouter);
 adminRouter.use(adminCatalogRouter);
 adminRouter.use(adminOperationsRouter);

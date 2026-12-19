@@ -50,11 +50,6 @@ export const weeklySettlements = pgTable(
     totalPlatformCommissionPiasters: bigint("total_platform_commission_piasters", { mode: "number" })
       .notNull()
       .default(0),
-    totalShippingDeliveryFeePiasters: bigint("total_shipping_delivery_fee_piasters", {
-      mode: "number",
-    })
-      .notNull()
-      .default(0),
     totalCustomerDebtCollectedPiasters: bigint("total_customer_debt_collected_piasters", {
       mode: "number",
     })
@@ -87,6 +82,15 @@ export const financialLedger = pgTable(
     storeId: integer("store_id").references(() => stores.id, { onDelete: "set null" }),
     driverId: integer("driver_id").references(() => users.id, { onDelete: "set null" }),
     customerId: integer("customer_id").references(() => users.id, { onDelete: "set null" }),
+    /**
+     * The shipping company this entry belongs to, frozen when the row is written.
+     * delivery_fee_accrued: the company that earned the fee (its revenue).
+     * commission_accrued: the company whose delivery earned the platform its commission (attribution).
+     * Null for platform-wide entries and for deliveries made before companies existed.
+     */
+    shippingCompanyId: integer("shipping_company_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     settlementId: integer("settlement_id").references(() => weeklySettlements.id, {
       onDelete: "set null",
     }),
@@ -98,5 +102,6 @@ export const financialLedger = pgTable(
   },
   (table) => [
     index("financial_ledger_settlement_created_idx").on(table.settlementId, table.createdAt),
+    index("financial_ledger_shipping_company_idx").on(table.shippingCompanyId, table.createdAt),
   ],
 );

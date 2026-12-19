@@ -68,8 +68,12 @@ export function initSocketServer(
       await socket.join("drivers:available");
     }
 
-    if (role === USER_ROLES.ADMIN || role === USER_ROLES.SHIPPING_MANAGER) {
+    if (role === USER_ROLES.ADMIN || role === USER_ROLES.SHIPPING_COMPANY) {
       await socket.join("admin:alerts");
+    }
+
+    if (role === USER_ROLES.SHIPPING_COMPANY) {
+      await socket.join("shipping_companies");
     }
 
     if (role === USER_ROLES.STORE_USER) {

@@ -64,7 +64,9 @@ let produceVariantId = 0;
 let fifthStoreVariantId = 0;
 
 let driver1Token = "";
+let driver1Phone = "";
 let driver2Token = "";
+let fixtureCompanyToken = "";
 
 async function loginStaff(phone: string, password: string): Promise<string> {
   const res = await request(app).post("/api/v1/auth/staff/login").send({ phone, password });
@@ -333,28 +335,33 @@ before(async () => {
     });
   fifthStoreVariantId = fifthProd.body.variants[0].id;
 
-  // Create 2 drivers
-  const d1 = await request(app)
-    .post("/api/v1/admin/drivers")
+  // A shipping company owns every driver; it creates them with name + phone, phone is the password
+  const companyRes = await request(app)
+    .post("/api/v1/admin/shipping-companies")
     .set("Authorization", `Bearer ${adminToken}`)
     .send({
-      name: "سائق أول",
-      phone: mkPhone("01111"),
-      password: "Password@123",
-      vehicleType: "motorcycle",
+      name: "Fixture Logistics",
+      companyName: "Fixture Logistics",
+      phone: mkPhone("01110"),
+      password: "Company@123456",
     });
-  driver1Token = await loginStaff(d1.body.driver.phone, "Password@123");
+  assert.equal(companyRes.status, 201);
+  fixtureCompanyToken = await loginStaff(mkPhone("01110"), "Company@123456");
+
+  const d1 = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+    .send({ name: "سائق أول", phone: mkPhone("01111") });
+  assert.equal(d1.status, 201);
+  driver1Phone = d1.body.driver.phone;
+  driver1Token = await loginStaff(driver1Phone, driver1Phone);
 
   const d2 = await request(app)
-    .post("/api/v1/admin/drivers")
-    .set("Authorization", `Bearer ${adminToken}`)
-    .send({
-      name: "سائق تاني",
-      phone: mkPhone("01112"),
-      password: "Password@123",
-      vehicleType: "motorcycle",
-    });
-  driver2Token = await loginStaff(d2.body.driver.phone, "Password@123");
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+    .send({ name: "سائق تاني", phone: mkPhone("01112") });
+  assert.equal(d2.status, 201);
+  driver2Token = await loginStaff(d2.body.driver.phone, d2.body.driver.phone);
 });
 
 after(async () => {
@@ -705,7 +712,7 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
     .set("Authorization", `Bearer ${adminToken}`);
   assert.equal(previewRes.status, 200);
   assert.ok(previewRes.body.preview.totalPlatformCommissionPiasters > 0);
-  assert.ok(previewRes.body.preview.totalShippingDeliveryFeePiasters >= 2500);
+  assert.equal("totalShippingDeliveryFeePiasters" in previewRes.body.preview, false);
 });
 
 test("Smart Auto-Cancel on major drop vs Auto-Proceed on minor drop + SLA escalation (1m/3m/5m)", async () => {
@@ -1346,9 +1353,9 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(prevW2.body.preview.totalOrdersCount, 1);
     assert.equal(prevW2.body.preview.totalGrossSalesPiasters, 1500);
     assert.equal(prevW2.body.preview.totalPlatformCommissionPiasters, 150);
-    assert.equal(prevW2.body.preview.totalShippingDeliveryFeePiasters, 1500);
     assert.equal(prevW2.body.preview.totalCustomerDebtCollectedPiasters, 1500);
-    assert.equal(prevW2.body.preview.netDueToPlatformPiasters, 3150);
+    // commission + debt only: the 1500 delivery fee belongs to the shipping company
+    assert.equal(prevW2.body.preview.netDueToPlatformPiasters, 1650);
 
     const closeW2 = await request(app)
       .post("/api/v1/admin/settlements/close")
@@ -1361,7 +1368,7 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(s.periodEnd, "2026-01-14T22:00:00.000Z");
     assert.equal(s.totalOrdersCount, prevW2.body.preview.totalOrdersCount);
     assert.equal(s.totalGrossSalesPiasters, prevW2.body.preview.totalGrossSalesPiasters);
-    assert.equal(s.netDueToPlatformPiasters, 3150);
+    assert.equal(s.netDueToPlatformPiasters, 1650);
 
     // store_payout_cash, customer_collect_cash, customer_debt_added remain settlement_id IS NULL
     const nonWeeklyRows = await db
@@ -1498,19 +1505,19 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     errorHandler(caughtCheck, {} as Parameters<typeof errorHandler>[1], rCheck.res, (() => {}) as Parameters<typeof errorHandler>[3]);
     assert.equal(rCheck.state.status, 400);
 
-    // 23505 duplicate phone on admin create-driver returns 409 DUPLICATE_RESOURCE instead of 500
+    // Duplicate phone on driver creation returns 409 PHONE_TAKEN instead of 500
     const dupPhone = `0109${phoneSuffix}9`.slice(0, 11);
     const d1 = await request(app)
-      .post("/api/v1/admin/drivers")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ name: "سائق أول", phone: dupPhone, password: "Password@123" });
+      .post("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ name: "سائق أول", phone: dupPhone });
     assert.equal(d1.status, 201);
     const d2 = await request(app)
-      .post("/api/v1/admin/drivers")
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({ name: "سائق مكرر", phone: dupPhone, password: "Password@123" });
+      .post("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ name: "سائق مكرر", phone: dupPhone });
     assert.equal(d2.status, 409);
-    assert.equal(d2.body.error.code, "DUPLICATE_RESOURCE");
+    assert.equal(d2.body.error.code, "PHONE_TAKEN");
   });
 });
 
@@ -1756,15 +1763,26 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
       .set({ createdAt: new Date("2026-02-10T15:00:00+02:00") })
       .where(eq(financialLedger.parentOrderId, paidFail.orderId));
 
+    const [feeRow] = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.parentOrderId, paidFail.orderId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED),
+        ),
+      );
+    assert.ok(feeRow);
+    assert.equal(feeRow.amountPiasters, 1500);
+
+    // The fee is the shipping company's revenue, so the platform has nothing to settle this week.
     const closeW2 = await request(app)
       .post("/api/v1/admin/settlements/close")
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ from: "2026-02-08", to: "2026-02-15" });
-    assert.equal(closeW2.status, 201);
-    assert.equal(closeW2.body.settlement.totalOrdersCount, 0);
-    assert.equal(closeW2.body.settlement.totalPlatformCommissionPiasters, 0);
-    assert.equal(closeW2.body.settlement.totalShippingDeliveryFeePiasters, 1500);
-    assert.equal(closeW2.body.settlement.netDueToPlatformPiasters, 1500);
+    assert.equal(closeW2.status, 409);
+    assert.equal(closeW2.body.error.code, "NO_UNSETTLED_ENTRIES");
+    assert.equal(feeRow.settlementId, null);
 
     const [debtAddedRow] = await db
       .select()
@@ -1837,7 +1855,12 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
   });
 
   await t.test("8. Backfill script refuses non-empty weekly_settlements, dry-runs IDs, converts idempotently on empty DB", async () => {
-    // Non-empty weekly_settlements currently has W2 closed -> script must abort
+    // Create the blocking settlement explicitly so this does not depend on another test closing one.
+    await db.insert(weeklySettlements).values({
+      periodStart: new Date("2026-02-08T22:00:00.000Z"),
+      periodEnd: new Date("2026-02-15T22:00:00.000Z"),
+      status: "settled",
+    });
     await assert.rejects(() => backfillLegacyReturnLedger({ apply: true }), /weekly_settlements/);
 
     // Reset weekly_settlements and insert a synthetic legacy commission_reversed_return row
@@ -1893,4 +1916,464 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     .patch("/api/v1/admin/settings")
     .set("Authorization", `Bearer ${adminToken}`)
     .send({ autoBanFailedCodThreshold: 2 });
+});
+
+test("Shipping company: admin creation, driver ownership, assignment, collection and stats", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const suffix = (n: number) => `${base}${n}`;
+  const phoneA = `015${suffix(1)}`;
+  const phoneB = `012${suffix(2)}`;
+  const companyPassword = "Company@123456";
+
+  const createA = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      name: "Nabroh Logistics",
+      companyName: "Nabroh Logistics",
+      phone: phoneA,
+      password: companyPassword,
+    });
+  assert.equal(createA.status, 201);
+  assert.equal(createA.body.company.companyName, "Nabroh Logistics");
+  const companyAId = createA.body.company.id as number;
+
+  const createB = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      name: "Delta Shipping",
+      companyName: "Delta Shipping",
+      phone: phoneB,
+      password: companyPassword,
+    });
+  assert.equal(createB.status, 201);
+  const companyBId = createB.body.company.id as number;
+
+  const tokenA = await loginStaff(phoneA, companyPassword);
+  const tokenB = await loginStaff(phoneB, companyPassword);
+
+  await t.test("admin creates companies; customer and driver tokens cannot reach the company API", async () => {
+    const list = await request(app)
+      .get("/api/v1/admin/shipping-companies")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(list.status, 200);
+    const mine = list.body.companies.filter((c: { id: number }) => [companyAId, companyBId].includes(c.id));
+    assert.equal(mine.length, 2);
+
+    const customer = await loginCustomer(`011${suffix(4)}`, "عميل الشحن");
+    const denied = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${customer.accessToken}`);
+    assert.equal(denied.status, 403);
+
+    const driverDenied = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(driverDenied.status, 403);
+
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(me.status, 200);
+    assert.equal(me.body.company.companyName, "Nabroh Logistics");
+    assert.equal(me.body.company.driversCount, 0);
+  });
+
+  const driverPhone = `010${suffix(3)}`;
+  const createDriver = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${tokenA}`)
+    .send({ name: "سائق الشركة", phone: driverPhone });
+  assert.equal(createDriver.status, 201);
+  const driverId = createDriver.body.driver.id as number;
+
+  await t.test("a company only sees and edits its own drivers", async () => {
+    const listA = await request(app)
+      .get("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(listA.status, 200);
+    assert.equal(listA.body.drivers.length, 1);
+    assert.equal(listA.body.drivers[0].id, driverId);
+
+    const listB = await request(app)
+      .get("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(listB.body.drivers.length, 0);
+
+    const patchB = await request(app)
+      .patch(`/api/v1/shipping-company/drivers/${driverId}`)
+      .set("Authorization", `Bearer ${tokenB}`)
+      .send({ isActive: false });
+    assert.equal(patchB.status, 404);
+
+    const dup = await request(app)
+      .post("/api/v1/shipping-company/drivers")
+      .set("Authorization", `Bearer ${tokenB}`)
+      .send({ name: "سائق مكرر", phone: driverPhone, password: "Driver@123456" });
+    assert.equal(dup.status, 409);
+  });
+
+  // Build one ready order at the bakery
+  const cust = await loginCustomer(`011${suffix(5)}`, "عميل التعيين");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ areaId: nabrohAreaId, label: "البيت", street: "نبروه", lat: 31.189, lng: 31.301, isDefault: true });
+  const addressId = addrRes.body.address.id as number;
+
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+  const checkout = await request(app)
+    .post("/api/v1/orders/checkout")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ addressId });
+  assert.equal(checkout.status, 201);
+  const orderId = checkout.body.order.id as number;
+  const stopId = checkout.body.stops[0].id as number;
+
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/accept`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`);
+
+  await t.test("assignment is company-scoped and single-use", async () => {
+    const available = await request(app)
+      .get("/api/v1/shipping-company/orders/available?limit=100")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(available.status, 200);
+    assert.ok(Array.isArray(available.body.orders));
+    if (available.body.orders.length > 0) {
+      const sample = available.body.orders[0];
+      assert.ok(sample.stops[0].storeLat);
+      assert.ok(sample.stops[0].storePhone);
+    }
+
+    const wrongCompany = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${tokenB}`)
+      .send({ driverId });
+    assert.equal(wrongCompany.status, 404);
+
+    const assigned = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ driverId });
+    assert.equal(assigned.status, 200);
+    assert.equal(assigned.body.order.status, "driver_assigned");
+
+    const detail = await request(app)
+      .get(`/api/v1/shipping-company/orders/${orderId}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.order.stops[0].stopId, stopId);
+    assert.ok(detail.body.order.stops[0].storeLat);
+    assert.ok(detail.body.order.stops[0].storePhone);
+    assert.ok(detail.body.order.deliveryFeePiasters > 0);
+
+    const detailOther = await request(app)
+      .get(`/api/v1/shipping-company/orders/${orderId}`)
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(detailOther.status, 404);
+
+    const again = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({ driverId });
+    assert.equal(again.status, 409);
+
+    const ordersA = await request(app)
+      .get("/api/v1/shipping-company/orders")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(ordersA.body.orders.length, 1);
+    const ordersB = await request(app)
+      .get("/api/v1/shipping-company/orders")
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(ordersB.body.orders.length, 0);
+  });
+
+  const driverToken = await loginStaff(driverPhone, driverPhone);
+  const arrived = await request(app)
+    .post(`/api/v1/driver/stops/${stopId}/arrive`)
+    .set("Authorization", `Bearer ${driverToken}`)
+    .send({ lat: 31.189, lng: 31.301 });
+  assert.equal(arrived.status, 200);
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({ code: arrived.body.pickupCode });
+  const delivered = await request(app)
+    .post(`/api/v1/driver/orders/${orderId}/deliver`)
+    .set("Authorization", `Bearer ${driverToken}`);
+  assert.equal(delivered.status, 200);
+
+  await t.test("collection: company confirms, admin approves, twice is rejected", async () => {
+    const notMine = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/confirm-collection`)
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(notMine.status, 404);
+
+    const confirmed = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/confirm-collection`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(confirmed.status, 200);
+    assert.ok(confirmed.body.order.collectionConfirmedAt);
+
+    const twice = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/confirm-collection`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(twice.status, 409);
+
+    const approved = await request(app)
+      .patch(`/api/v1/admin/orders/${orderId}/approve-collection`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(approved.status, 200);
+    assert.ok(approved.body.order.collectionApprovedAt);
+
+    const approvedAgain = await request(app)
+      .patch(`/api/v1/admin/orders/${orderId}/approve-collection`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(approvedAgain.status, 409);
+  });
+
+  await t.test("stats report sales, returns and commission owed for the company", async () => {
+    const statsRes = await request(app)
+      .get("/api/v1/shipping-company/stats")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(statsRes.status, 200);
+    const stats = statsRes.body.stats;
+
+    assert.equal(stats.orders.delivered, 1);
+    assert.equal(stats.sales.grossSalesPiasters, checkout.body.order.subtotalPiasters);
+    assert.ok(stats.sales.deliveryFeesPiasters > 0);
+    assert.ok(stats.sales.commissionPiasters > 0);
+    assert.equal(
+      stats.sales.netToCompanyPiasters,
+      stats.sales.deliveryFeesPiasters - stats.sales.commissionPiasters,
+    );
+    assert.equal(stats.owed.commissionAccruedPiasters, stats.sales.commissionPiasters);
+    assert.equal(stats.owed.settledPiasters, stats.sales.commissionPiasters);
+    assert.equal(stats.owed.outstandingPiasters, 0);
+    assert.equal(stats.returns.stops, 0);
+
+    const statsB = await request(app)
+      .get("/api/v1/shipping-company/stats")
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(statsB.body.stats.orders.delivered, 0);
+    assert.equal(statsB.body.stats.owed.commissionAccruedPiasters, 0);
+  });
+
+  await t.test("the delivery fee is the company's and only the commission is due to the platform", async () => {
+    // A window nothing else touches, so the deltas below belong to this one order.
+    const window = "from=2025-06-01&to=2025-06-08";
+
+    const previewBefore = await request(app)
+      .get(`/api/v1/admin/settlements/preview?${window}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(previewBefore.status, 200);
+    const platformBefore = previewBefore.body.preview;
+
+    const statsBefore = await request(app)
+      .get(`/api/v1/shipping-company/stats?${window}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(statsBefore.status, 200);
+
+    const backdated = new Date("2025-06-02T12:00:00+02:00");
+    await db
+      .update(parentOrders)
+      .set({ deliveredAt: backdated })
+      .where(eq(parentOrders.id, orderId));
+    await db
+      .update(financialLedger)
+      .set({ createdAt: backdated })
+      .where(eq(financialLedger.parentOrderId, orderId));
+
+    const [feeRow] = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.parentOrderId, orderId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.DELIVERY_FEE_ACCRUED),
+        ),
+      );
+    const [commissionRow] = await db
+      .select()
+      .from(financialLedger)
+      .where(
+        and(
+          eq(financialLedger.parentOrderId, orderId),
+          eq(financialLedger.entryType, LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED),
+        ),
+      );
+
+    // Ownership is frozen on the row, not derived from whoever drives for the company today.
+    assert.equal(feeRow.shippingCompanyId, companyAId);
+    assert.equal(commissionRow.shippingCompanyId, companyAId);
+    assert.equal(feeRow.settlementId, null);
+    assert.equal(commissionRow.settlementId, null);
+
+    const previewAfter = await request(app)
+      .get(`/api/v1/admin/settlements/preview?${window}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(previewAfter.status, 200);
+    const platformAfter = previewAfter.body.preview;
+
+    const statsAfter = await request(app)
+      .get(`/api/v1/shipping-company/stats?${window}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(statsAfter.status, 200);
+    const companyAfter = statsAfter.body.stats;
+
+    // Platform side: the commission arrives, the fee never does.
+    assert.equal(platformAfter.totalOrdersCount, platformBefore.totalOrdersCount + 1);
+    assert.equal(
+      platformAfter.totalPlatformCommissionPiasters,
+      platformBefore.totalPlatformCommissionPiasters + commissionRow.amountPiasters,
+    );
+    assert.equal(
+      platformAfter.netDueToPlatformPiasters,
+      platformBefore.netDueToPlatformPiasters + commissionRow.amountPiasters,
+    );
+    assert.equal("totalShippingDeliveryFeePiasters" in platformAfter, false);
+
+    // Company side: the fee is revenue, the commission is owed.
+    const companyFeesDelta =
+      companyAfter.sales.deliveryFeesPiasters -
+      statsBefore.body.stats.sales.deliveryFeesPiasters;
+    const companyCommissionDelta =
+      companyAfter.sales.commissionPiasters - statsBefore.body.stats.sales.commissionPiasters;
+    assert.equal(companyFeesDelta, feeRow.amountPiasters);
+    assert.equal(companyCommissionDelta, commissionRow.amountPiasters);
+    assert.equal(
+      companyAfter.sales.netToCompanyPiasters -
+        statsBefore.body.stats.sales.netToCompanyPiasters,
+      feeRow.amountPiasters - commissionRow.amountPiasters,
+    );
+
+    // Both sides read the same order: goods plus fee is what the customer paid.
+    assert.equal(
+      feeRow.amountPiasters + checkout.body.order.subtotalPiasters,
+      checkout.body.order.totalCustomerDuePiasters,
+    );
+  });
+});
+
+test("Driver account: created by the company with the phone as password, edits profile and password", async (t) => {
+  await t.test("the admin driver-creation route is gone", async () => {
+    const res = await request(app)
+      .post("/api/v1/admin/drivers")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ name: "سائق من الأدمن", phone: "01099999998" });
+    assert.equal(res.status, 404);
+  });
+
+  await t.test("profile starts empty, birthdate and photo are optional and editable", async () => {
+    const before = await request(app)
+      .get("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(before.status, 200);
+    assert.equal(before.body.profile.birthDate, null);
+    assert.equal(before.body.profile.age, null);
+    assert.equal(before.body.profile.photoUrl, null);
+    assert.equal(before.body.profile.phone, driver1Phone);
+    assert.equal(before.body.profile.hasDefaultPassword, true);
+
+    const aged = await request(app)
+      .patch("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ birthDate: "2000-05-10" });
+    assert.equal(aged.status, 200);
+    assert.equal(aged.body.profile.birthDate, "2000-05-10");
+
+    // Independent age computation: the API must derive it from the date, not store it.
+    const born = new Date("2000-05-10T00:00:00Z");
+    const today = new Date();
+    let expectedAge = today.getUTCFullYear() - born.getUTCFullYear();
+    const hadBirthday =
+      today.getUTCMonth() > born.getUTCMonth() ||
+      (today.getUTCMonth() === born.getUTCMonth() && today.getUTCDate() >= born.getUTCDate());
+    if (!hadBirthday) expectedAge -= 1;
+    assert.equal(aged.body.profile.age, expectedAge);
+
+    const readBack = await request(app)
+      .get("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(readBack.body.profile.age, expectedAge);
+
+    const tooYoung = await request(app)
+      .patch("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ birthDate: "2020-01-01" });
+    assert.equal(tooYoung.status, 400);
+
+    const inTheFuture = await request(app)
+      .patch("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ birthDate: "2030-01-01" });
+    assert.equal(inTheFuture.status, 400);
+
+    const notADate = await request(app)
+      .patch("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ birthDate: "10/05/2000" });
+    assert.equal(notADate.status, 400);
+
+    const png = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 10, g: 20, b: 30 } },
+    })
+      .png()
+      .toBuffer();
+    const uploaded = await request(app)
+      .post("/api/v1/driver/profile/photo")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .attach("photo", png, "driver.png");
+    assert.equal(uploaded.status, 200);
+    assert.match(uploaded.body.photoUrl, /^\/uploads\/drivers\//);
+
+    const after = await request(app)
+      .get("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(after.body.profile.age, expectedAge);
+    assert.equal(after.body.profile.photoUrl, uploaded.body.photoUrl);
+  });
+
+  await t.test("the driver changes the default phone password", async () => {
+    const defaultLogin = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone: driver1Phone, password: driver1Phone });
+    assert.equal(defaultLogin.status, 200);
+    assert.equal(defaultLogin.body.user.hasDefaultPassword, true);
+
+    const wrong = await request(app)
+      .patch("/api/v1/driver/password")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ currentPassword: "not-the-password", newPassword: "NewPass@123" });
+    assert.equal(wrong.status, 400);
+    assert.equal(wrong.body.error.code, "INVALID_PASSWORD");
+
+    const changed = await request(app)
+      .patch("/api/v1/driver/password")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ currentPassword: driver1Phone, newPassword: "NewPass@123" });
+    assert.equal(changed.status, 200);
+
+    // the phone no longer works, the new password does
+    await assert.rejects(() => loginStaff(driver1Phone, driver1Phone));
+    const fresh = await loginStaff(driver1Phone, "NewPass@123");
+    assert.ok(fresh);
+
+    // and the account no longer reports a default password, on login or on the profile
+    const changedLogin = await request(app)
+      .post("/api/v1/auth/staff/login")
+      .send({ phone: driver1Phone, password: "NewPass@123" });
+    assert.equal(changedLogin.status, 200);
+    assert.equal(changedLogin.body.user.hasDefaultPassword, false);
+
+    const profileAfter = await request(app)
+      .get("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(profileAfter.body.profile.hasDefaultPassword, false);
+  });
 });
