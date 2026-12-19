@@ -51,6 +51,35 @@ export interface PushNotificationInput {
 
 const testOtpStore = new Map<string, string>();
 
+export interface CapturedNotification {
+  channel: "user" | "store" | "admins";
+  targetId: number | null;
+  event: string;
+  payload: Record<string, unknown>;
+  title: string | null;
+  body: string | null;
+}
+
+const testNotificationLog: CapturedNotification[] = [];
+
+function captureNotification(entry: CapturedNotification): void {
+  if (env.NODE_ENV === "test") {
+    testNotificationLog.push(entry);
+  }
+}
+
+/**
+ * The notifications a test can see. Same idea as getTestOtpForPhone: the real push and socket paths
+ * have no receiver in a test run, so the event itself is recorded instead.
+ */
+export function getTestNotifications(): CapturedNotification[] {
+  return env.NODE_ENV === "test" ? [...testNotificationLog] : [];
+}
+
+export function clearTestNotifications(): void {
+  testNotificationLog.length = 0;
+}
+
 /**
  * Sends SMS/WhatsApp OTP via local console adapter in development (swap with provider in production).
  */
@@ -137,6 +166,14 @@ export async function emitAndPushToUser(
   push?: { title: string; body: string; highPrioritySound?: boolean },
 ): Promise<void> {
   const io = getSocketIO();
+  captureNotification({
+    channel: "user",
+    targetId: userId,
+    event,
+    payload,
+    title: push?.title ?? null,
+    body: push?.body ?? null,
+  });
   if (io) {
     io.to(`user:${userId}`).emit(event, payload);
   }
@@ -158,6 +195,14 @@ export async function emitAndPushToStore(
   push?: { title: string; body: string; highPrioritySound?: boolean },
 ): Promise<void> {
   const io = getSocketIO();
+  captureNotification({
+    channel: "store",
+    targetId: storeId,
+    event,
+    payload,
+    title: push?.title ?? null,
+    body: push?.body ?? null,
+  });
   if (io) {
     io.to(`store:${storeId}`).emit(event, payload);
   }
@@ -183,6 +228,14 @@ export async function emitAndPushToAdmins(
   push?: { title: string; body: string },
 ): Promise<void> {
   const io = getSocketIO();
+  captureNotification({
+    channel: "admins",
+    targetId: null,
+    event,
+    payload,
+    title: push?.title ?? null,
+    body: push?.body ?? null,
+  });
   if (io) {
     io.to("admin:alerts").emit(event, payload);
   }
@@ -604,4 +657,67 @@ export async function announceStopRejection(rejection: StopRejectionAnnouncement
       { title: "Otlob In", body: `تم تأكيد طلبك ${rejection.order.orderNumber} وجاري تجهيزه` },
     );
   }
+}
+
+export interface MasterProductDraftNotice {
+  masterProductId: number;
+  nameAr: string;
+  barcode: string | null;
+  storeId: number;
+  storeName: string;
+}
+
+/**
+ * A scan by any store can put a new entry into the catalogue queue. Without this the draft exists
+ * and nobody knows, which is how the queue fills up with entries no store can ever link to.
+ */
+export async function notifyAdminsMasterProductDraft(
+  input: MasterProductDraftNotice,
+): Promise<void> {
+  await emitAndPushToAdmins(
+    "admin:master_product_draft",
+    {
+      masterProductId: input.masterProductId,
+      nameAr: input.nameAr,
+      barcode: input.barcode,
+      storeId: input.storeId,
+      storeName: input.storeName,
+    },
+    {
+      title: "Otlob In - catalogue draft",
+      body: `${input.storeName} submitted a draft: ${input.nameAr}${input.barcode ? ` (${input.barcode})` : ""}`,
+    },
+  );
+}
+
+export interface MasterProductApprovedNotice {
+  masterProductId: number;
+  nameAr: string;
+  storeId: number;
+  changes: Array<{ field: string; from: string | null; to: string | null }>;
+}
+
+/**
+ * The submitter is told what the admin changed, together with the approval, so a store that scanned
+ * one thing does not silently end up with another on its shelf.
+ */
+export async function notifyStoreMasterProductApproved(
+  input: MasterProductApprovedNotice,
+): Promise<void> {
+  const changedFields = input.changes.map((change) => change.field);
+  const body =
+    changedFields.length === 0
+      ? `Your catalogue entry ${input.nameAr} was approved.`
+      : `Your catalogue entry was approved with changes to ${changedFields.join(", ")}: ${input.nameAr}.`;
+
+  await emitAndPushToStore(
+    input.storeId,
+    "store:master_product_approved",
+    {
+      masterProductId: input.masterProductId,
+      nameAr: input.nameAr,
+      changes: input.changes,
+    },
+    { title: "Otlob In - catalogue entry approved", body },
+  );
 }

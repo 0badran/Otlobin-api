@@ -1,4 +1,4 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -8,21 +8,26 @@ import {
 } from "../../config/constants.ts";
 import { db, type DbTransaction } from "../../db/index.ts";
 import {
+  masterProductReviewEdits,
   masterProducts,
   masterProductVariants,
   productImages,
   products,
   productVariants,
   stores,
+  type MasterProductChange,
 } from "../../db/schema/index.ts";
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { notFound } from "../../utils/errors.ts";
+import { notifyStoreMasterProductApproved } from "../../services/notification.service.ts";
+import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
   approveMasterBody,
   importMasterBody,
   masterProductBody,
+  mergeMasterBody,
+  patchMasterBody,
   promoteMasterBody,
 } from "./admin.schema.ts";
 
@@ -61,6 +66,24 @@ adminCatalogRouter.get("/master-products", async (req, res) => {
   res.json({ masterProducts: rows });
 });
 
+/**
+ * The review queue. A notification is not a filing system: drafts wait here, oldest first, with the
+ * store that submitted them, so nothing is only findable from a push that has already scrolled away.
+ */
+adminCatalogRouter.get("/master-products/drafts", async (_req, res) => {
+  const rows = await db
+    .select({ master: masterProducts, storeName: stores.name })
+    .from(masterProducts)
+    .leftJoin(stores, eq(masterProducts.submittedByStoreId, stores.id))
+    .where(eq(masterProducts.status, MASTER_PRODUCT_STATUSES.PENDING_REVIEW))
+    .orderBy(asc(masterProducts.createdAt));
+
+  res.json({
+    count: rows.length,
+    drafts: rows.map((row) => ({ ...row.master, storeName: row.storeName ?? null })),
+  });
+});
+
 adminCatalogRouter.post(
   "/master-products",
   requireRoles(USER_ROLES.ADMIN),
@@ -97,6 +120,8 @@ adminCatalogRouter.post(
   validate({ params: adminIdParam, body: approveMasterBody }),
   async (req, res) => {
     const { nameAr } = req.body as z.infer<typeof approveMasterBody>;
+    const masterProductId = Number(req.params.id);
+
     const [updated] = await db
       .update(masterProducts)
       .set({
@@ -104,10 +129,272 @@ adminCatalogRouter.post(
         ...(nameAr ? { nameAr } : {}),
         updatedAt: new Date(),
       })
+      .where(eq(masterProducts.id, masterProductId))
+      .returning();
+    if (!updated) throw notFound("Master product not found");
+
+    // Whatever the admin changed while reviewing travels with the approval, so the store that
+    // submitted the draft learns what it is now selling under.
+    const pendingEdits = await db
+      .select()
+      .from(masterProductReviewEdits)
+      .where(
+        and(
+          eq(masterProductReviewEdits.masterProductId, masterProductId),
+          isNull(masterProductReviewEdits.notifiedAt),
+        ),
+      );
+
+    const changes: MasterProductChange[] = pendingEdits.flatMap((row) => row.changes);
+    let notifiedStoreId: number | null = null;
+    if (changes.length > 0 && updated.submittedByStoreId !== null) {
+      await notifyStoreMasterProductApproved({
+        masterProductId,
+        nameAr: updated.nameAr,
+        storeId: updated.submittedByStoreId,
+        changes,
+      });
+      notifiedStoreId = updated.submittedByStoreId;
+      await db
+        .update(masterProductReviewEdits)
+        .set({ notifiedAt: new Date() })
+        .where(
+          inArray(
+            masterProductReviewEdits.id,
+            pendingEdits.map((row) => row.id),
+          ),
+        );
+    }
+
+    res.json({ masterProduct: updated, notifiedStoreId, changes });
+  },
+);
+
+/**
+ * Editing stays open on an approved entry: a wrong name or a wrong category is a data problem, not
+ * a reason to take the entry out of the catalogue. A draft records its changes so the approval can
+ * carry them to the store.
+ */
+adminCatalogRouter.patch(
+  "/master-products/:id",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: patchMasterBody }),
+  async (req, res) => {
+    const masterProductId = Number(req.params.id);
+    const body = req.body as z.infer<typeof patchMasterBody>;
+
+    const [existing] = await db
+      .select()
+      .from(masterProducts)
+      .where(eq(masterProducts.id, masterProductId));
+    if (!existing) throw notFound("Master product not found");
+
+    const changes: MasterProductChange[] = [];
+    const patch: Partial<typeof masterProducts.$inferInsert> = {};
+
+    function record(field: keyof typeof masterProducts.$inferSelect, value: string | number | null) {
+      const before = existing[field];
+      if (before === value) {
+        return;
+      }
+      changes.push({
+        field: String(field),
+        from: before === null || before === undefined ? null : String(before),
+        to: value === null ? null : String(value),
+      });
+      Object.assign(patch, { [field]: value });
+    }
+
+    if (body.nameAr !== undefined) record("nameAr", body.nameAr);
+    if (body.nameEn !== undefined) record("nameEn", body.nameEn ?? null);
+    if (body.brand !== undefined) record("brand", body.brand ?? null);
+    if (body.description !== undefined) record("description", body.description ?? null);
+    if (body.unitType !== undefined) record("unitType", body.unitType);
+    if (body.imageUrl !== undefined) record("imageUrl", body.imageUrl ?? null);
+    if (body.barcode !== undefined) record("barcode", body.barcode ?? null);
+    if (body.categoryId !== undefined) record("categoryId", body.categoryId);
+
+    if (changes.length === 0) {
+      res.json({ masterProduct: existing, changes: [] });
+      return;
+    }
+
+    const [updated] = await db
+      .update(masterProducts)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(eq(masterProducts.id, masterProductId))
+      .returning();
+
+    if (existing.status === MASTER_PRODUCT_STATUSES.PENDING_REVIEW) {
+      await db.insert(masterProductReviewEdits).values({
+        masterProductId,
+        editedByUserId: req.user?.id ?? null,
+        changes,
+      });
+    }
+
+    res.json({ masterProduct: updated, changes });
+  },
+);
+
+/**
+ * A draft nothing can reject is a draft that stays forever, which is how the queue filled up with
+ * entries no store could link to. A rejected entry keeps serving the stores already linked to it;
+ * it only stops being offered for new links.
+ */
+adminCatalogRouter.post(
+  "/master-products/:id/reject",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const [updated] = await db
+      .update(masterProducts)
+      .set({ status: MASTER_PRODUCT_STATUSES.REJECTED, updatedAt: new Date() })
       .where(eq(masterProducts.id, Number(req.params.id)))
       .returning();
     if (!updated) throw notFound("Master product not found");
     res.json({ masterProduct: updated });
+  },
+);
+
+/**
+ * Deleting an entry that stores sell under would leave their products pointing at nothing. Editing
+ * stays open; deleting waits until the last link is gone.
+ */
+adminCatalogRouter.delete(
+  "/master-products/:id",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const masterProductId = Number(req.params.id);
+
+    const [existing] = await db
+      .select()
+      .from(masterProducts)
+      .where(eq(masterProducts.id, masterProductId));
+    if (!existing) throw notFound("Master product not found");
+
+    const linked = await db
+      .select({ id: products.id })
+      .from(products)
+      .where(eq(products.masterProductId, masterProductId));
+    if (linked.length > 0) {
+      throw conflict(
+        "Store products still link to this catalogue entry",
+        "MASTER_PRODUCT_IN_USE",
+        { linkedProducts: linked.length },
+      );
+    }
+
+    await db.delete(masterProducts).where(eq(masterProducts.id, masterProductId));
+    res.json({ deleted: true, masterProductId });
+  },
+);
+
+/**
+ * Two entries for the same thing: move every store onto the survivor, carry the size links across by
+ * label so a replacement still matches the right pack, then remove the duplicate.
+ */
+adminCatalogRouter.post(
+  "/master-products/:id/merge",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: mergeMasterBody }),
+  async (req, res) => {
+    const sourceId = Number(req.params.id);
+    const { intoMasterProductId: targetId } = req.body as z.infer<typeof mergeMasterBody>;
+    if (sourceId === targetId) {
+      throw badRequest("An entry cannot be merged into itself", "MERGE_INTO_SELF");
+    }
+
+    const merged = await db.transaction(async (tx) => {
+      const [source] = await tx
+        .select()
+        .from(masterProducts)
+        .where(eq(masterProducts.id, sourceId));
+      if (!source) throw notFound("Master product not found", "MASTER_PRODUCT_NOT_FOUND");
+
+      const [target] = await tx
+        .select()
+        .from(masterProducts)
+        .where(eq(masterProducts.id, targetId));
+      if (!target) {
+        throw notFound("Target master product not found", "TARGET_MASTER_PRODUCT_NOT_FOUND");
+      }
+      if (target.status !== MASTER_PRODUCT_STATUSES.APPROVED) {
+        throw conflict(
+          "Links can only move onto an approved catalogue entry",
+          "TARGET_MASTER_PRODUCT_NOT_APPROVED",
+        );
+      }
+
+      const sourceVariants = await tx
+        .select()
+        .from(masterProductVariants)
+        .where(eq(masterProductVariants.masterProductId, sourceId));
+      const targetVariants = await tx
+        .select()
+        .from(masterProductVariants)
+        .where(eq(masterProductVariants.masterProductId, targetId));
+
+      const linkedProducts = await tx
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.masterProductId, sourceId));
+
+      let remappedVariants = 0;
+      for (const product of linkedProducts) {
+        await tx
+          .update(products)
+          .set({ masterProductId: targetId, updatedAt: new Date() })
+          .where(eq(products.id, product.id));
+
+        const variants = await tx
+          .select()
+          .from(productVariants)
+          .where(eq(productVariants.productId, product.id));
+        for (const variant of variants) {
+          if (variant.masterVariantId === null) {
+            continue;
+          }
+          const sourceVariant = sourceVariants.find((row) => row.id === variant.masterVariantId);
+          if (!sourceVariant) {
+            continue;
+          }
+          const match =
+            targetVariants.find(
+              (row) => row.label === sourceVariant.label && row.unitType === sourceVariant.unitType,
+            ) ?? targetVariants.find((row) => row.label === sourceVariant.label);
+          await tx
+            .update(productVariants)
+            .set({ masterVariantId: match?.id ?? null })
+            .where(eq(productVariants.id, variant.id));
+          if (match) {
+            remappedVariants += 1;
+          }
+        }
+      }
+
+      await tx.delete(masterProducts).where(eq(masterProducts.id, sourceId));
+
+      let survivor = target;
+      if (!target.barcode && source.barcode) {
+        const [updatedTarget] = await tx
+          .update(masterProducts)
+          .set({ barcode: source.barcode, updatedAt: new Date() })
+          .where(eq(masterProducts.id, targetId))
+          .returning();
+        survivor = updatedTarget;
+      }
+
+      return {
+        masterProduct: survivor,
+        movedProducts: linkedProducts.length,
+        remappedVariants,
+        removedMasterProductId: sourceId,
+      };
+    });
+
+    res.json({ merged: true, ...merged });
   },
 );
 

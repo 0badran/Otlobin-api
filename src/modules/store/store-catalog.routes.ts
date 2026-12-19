@@ -19,7 +19,8 @@ import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { saveCompressedImage } from "../../services/image.service.ts";
 import { lookupBarcodeOnOpenFoodFacts } from "../../services/openfoodfacts.service.ts";
-import { badRequest, notFound } from "../../utils/errors.ts";
+import { notifyAdminsMasterProductDraft } from "../../services/notification.service.ts";
+import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   createProductBody,
   getStoreId,
@@ -30,6 +31,32 @@ import {
 } from "./store.schema.ts";
 
 export const storeCatalogRouter = Router();
+
+interface CategoryWarning {
+  code: "CATEGORY_MISMATCH";
+  message: string;
+  masterCategoryId: number;
+  storeCategoryId: number;
+}
+
+/**
+ * A store may sell outside its own category: a bakery selling sweets is a real shop. The admin
+ * settles the category when the entry is reviewed, so this only warns and never blocks.
+ */
+function buildCategoryWarning(
+  masterCategoryId: number,
+  storeCategoryId: number,
+): CategoryWarning | null {
+  if (masterCategoryId === storeCategoryId) {
+    return null;
+  }
+  return {
+    code: "CATEGORY_MISMATCH",
+    message: "This product is not in your store category. You can still add it.",
+    masterCategoryId,
+    storeCategoryId,
+  };
+}
 
 // Route 1: Scan Barcode -> Store product -> Master catalog -> Open Food Facts
 storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
@@ -60,7 +87,13 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
       .from(masterProductVariants)
       .where(eq(masterProductVariants.masterProductId, master.id))
       .orderBy(asc(masterProductVariants.sortOrder));
-    res.json({ source: "master_catalog", masterProduct: master, variants });
+    res.json({
+      source: "master_catalog",
+      masterProduct: master,
+      variants,
+      canLink: master.status === MASTER_PRODUCT_STATUSES.APPROVED,
+      categoryWarning: buildCategoryWarning(master.categoryId, store.categoryId),
+    });
     return;
   }
 
@@ -74,7 +107,7 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
     return;
   }
 
-  await db
+  const [createdDraft] = await db
     .insert(masterProducts)
     .values({
       categoryId: store.categoryId,
@@ -88,13 +121,31 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
       status: MASTER_PRODUCT_STATUSES.PENDING_REVIEW,
       submittedByStoreId: storeId,
     })
-    .onConflictDoNothing({ target: masterProducts.barcode });
+    .onConflictDoNothing({ target: masterProducts.barcode })
+    .returning();
 
-  const [draft] = await db.select().from(masterProducts).where(eq(masterProducts.barcode, barcode));
+  const [draft] = createdDraft
+    ? [createdDraft]
+    : await db.select().from(masterProducts).where(eq(masterProducts.barcode, barcode));
+
+  // Only a draft this scan created is news. The next store to scan the same barcode would
+  // otherwise send the admin the same draft again.
+  if (createdDraft) {
+    await notifyAdminsMasterProductDraft({
+      masterProductId: createdDraft.id,
+      nameAr: createdDraft.nameAr,
+      barcode: createdDraft.barcode,
+      storeId,
+      storeName: store.name,
+    });
+  }
+
   res.json({
     source: "open_food_facts",
     masterProduct: draft,
     suggestedVariantLabel: offMatch.quantityLabel ?? "قطعة",
+    canLink: false,
+    categoryWarning: null,
   });
 });
 
@@ -162,10 +213,14 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
   const storeId = getStoreId(req);
   const body = req.body as z.infer<typeof createProductBody>;
 
+  const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
+  if (!store) throw notFound("Store not found");
+
   const result = await db.transaction(async (tx) => {
     let resolvedName = body.name;
     let resolvedBarcode = body.barcode ?? null;
     let masterImageUrl: string | null = null;
+    let masterCategoryId: number | null = null;
 
     if (body.masterProductId) {
       const [master] = await tx
@@ -173,9 +228,17 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
         .from(masterProducts)
         .where(eq(masterProducts.id, body.masterProductId));
       if (!master) throw badRequest("Master product not found", "MASTER_PRODUCT_NOT_FOUND");
+      if (master.status !== MASTER_PRODUCT_STATUSES.APPROVED) {
+        throw conflict(
+          "This catalogue entry is not approved yet and cannot be linked",
+          "MASTER_PRODUCT_NOT_APPROVED",
+          { status: master.status },
+        );
+      }
       resolvedName = master.nameAr;
       resolvedBarcode = master.barcode ?? resolvedBarcode;
       masterImageUrl = master.imageUrl;
+      masterCategoryId = master.categoryId;
     }
 
     const [created] = await tx
@@ -219,10 +282,15 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
       });
     }
 
-    return { product: created, variants: insertedVariants };
+    return { product: created, variants: insertedVariants, masterCategoryId };
   });
 
-  res.status(201).json(result);
+  const { masterCategoryId, ...created } = result;
+  res.status(201).json({
+    ...created,
+    categoryWarning:
+      masterCategoryId === null ? null : buildCategoryWarning(masterCategoryId, store.categoryId),
+  });
 });
 
 storeCatalogRouter.post(
@@ -320,6 +388,62 @@ storeCatalogRouter.patch(
       .where(eq(productVariants.id, variantId))
       .returning();
     res.json({ variant: updated });
+  },
+);
+
+storeCatalogRouter.get("/products/archived", async (req, res) => {
+  const storeId = getStoreId(req);
+  const rows = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.storeId, storeId), eq(products.isArchived, true)))
+    .orderBy(desc(products.updatedAt));
+
+  const prodIds = rows.map((r) => r.id);
+  const variants =
+    prodIds.length > 0
+      ? await db.select().from(productVariants).where(inArray(productVariants.productId, prodIds))
+      : [];
+  const images =
+    prodIds.length > 0
+      ? await db.select().from(productImages).where(inArray(productImages.productId, prodIds))
+      : [];
+
+  res.json({
+    products: rows.map((p) => ({
+      ...p,
+      variants: variants.filter((v) => v.productId === p.id),
+      images: images.filter((i) => i.productId === p.id),
+    })),
+  });
+});
+
+/**
+ * Archiving used to be a dead end. A restored product comes back paused unless the store says
+ * otherwise, so putting a product back on the shelf stays a separate, deliberate action.
+ */
+storeCatalogRouter.post(
+  "/products/:id/restore",
+  validate({ params: storeIdParam, body: z.object({ isAvailable: z.boolean().optional() }).default({}) }),
+  async (req, res) => {
+    const storeId = getStoreId(req);
+    const productId = Number(req.params.id);
+    const { isAvailable } = req.body as { isAvailable?: boolean };
+
+    const [restored] = await db
+      .update(products)
+      .set({
+        isArchived: false,
+        isAvailable: isAvailable ?? false,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(products.id, productId), eq(products.storeId, storeId), eq(products.isArchived, true)),
+      )
+      .returning();
+    if (!restored) throw notFound("Archived product not found", "ARCHIVED_PRODUCT_NOT_FOUND");
+
+    res.json({ product: restored });
   },
 );
 

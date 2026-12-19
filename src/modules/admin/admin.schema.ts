@@ -89,6 +89,25 @@ export const masterProductBody = z.object({
 });
 
 export const approveMasterBody = z.object({ nameAr: z.string().trim().min(2).optional() });
+
+/**
+ * An admin fixing a draft before approving it. Every field is optional; only the ones sent are
+ * compared, and the differences are what the submitting store is told about.
+ */
+export const patchMasterBody = z.object({
+  categoryId: z.number().int().positive().optional(),
+  barcode: z.string().trim().max(64).nullable().optional(),
+  nameAr: z.string().trim().min(2).max(200).optional(),
+  nameEn: z.string().trim().max(200).nullable().optional(),
+  brand: z.string().trim().max(120).nullable().optional(),
+  description: z.string().trim().max(1000).nullable().optional(),
+  unitType: unitTypeSchema.optional(),
+  imageUrl: z.string().trim().nullable().optional(),
+});
+
+export const mergeMasterBody = z.object({
+  intoMasterProductId: z.number().int().positive(),
+});
 export const importMasterBody = z.object({ items: z.array(masterProductBody).min(1).max(500) });
 export const promoteMasterBody = z
   .object({

@@ -1,5 +1,6 @@
 import {
   integer,
+  jsonb,
   pgTable,
   serial,
   text,
@@ -28,6 +29,27 @@ export const masterProducts = pgTable("master_products", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Every change an admin made to a catalogue entry before approving it. The submitter is told what
+ * changed together with the approval, so the edits have to outlive the request that made them.
+ */
+export const masterProductReviewEdits = pgTable("master_product_review_edits", {
+  id: serial("id").primaryKey(),
+  masterProductId: integer("master_product_id")
+    .notNull()
+    .references(() => masterProducts.id, { onDelete: "cascade" }),
+  editedByUserId: integer("edited_by_user_id"),
+  changes: jsonb("changes").notNull().$type<MasterProductChange[]>(),
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export interface MasterProductChange {
+  field: string;
+  from: string | null;
+  to: string | null;
+}
 
 export const masterProductVariants = pgTable("master_product_variants", {
   id: serial("id").primaryKey(),
