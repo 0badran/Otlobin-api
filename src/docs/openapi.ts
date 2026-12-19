@@ -189,6 +189,7 @@ export function buildOpenApiSpec() {
   addEndpoint("patch", "/api/v1/shipping-company/me/password", "Shipping company", "Change the company's own password", true);
   addEndpoint("get", "/api/v1/shipping-company/drivers", "Shipping company", "List the company's drivers", true);
   addEndpoint("post", "/api/v1/shipping-company/drivers", "Shipping company", "Add a driver to the company", true);
+  addEndpoint("get", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "One driver: full data, delivered and returned counts", true);
   addEndpoint("patch", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "Update a driver's status or vehicle type", true);
   addEndpoint("get", "/api/v1/shipping-company/orders/available", "Shipping company", "Ready orders no company has claimed yet", true);
   addEndpoint("get", "/api/v1/shipping-company/orders", "Shipping company", "The company's own orders", true);
@@ -225,6 +226,7 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/admin/returns", "Admin", "List returning and returned stops with filters", true);
   addEndpoint("post", "/api/v1/admin/shipping-companies", "Admin", "Create a shipping company account", true);
   addEndpoint("get", "/api/v1/admin/shipping-companies", "Admin", "List shipping companies with driver counts", true);
+  addEndpoint("get", "/api/v1/admin/orders", "Admin", "Every order with status, company, driver, area and amounts", true);
   addEndpoint("patch", "/api/v1/admin/orders/{id}/approve-collection", "Admin", "Approve a collection confirmed by a shipping company", true);
   addEndpoint("patch", "/api/v1/admin/issues/{id}", "Admin", "Update/resolve customer order issue", true, updateIssueBody);
   addEndpoint("patch", "/api/v1/admin/customers/{id}/ban", "Admin", "Ban/unban customer & revoke sessions", true, banCustomerBody);

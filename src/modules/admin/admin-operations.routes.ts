@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { alias } from "drizzle-orm/pg-core";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
@@ -28,6 +29,7 @@ import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
 import { emitAndPushToUser } from "../../services/notification.service.ts";
+import { orderAreaLabel } from "../../utils/order-area.ts";
 import {
   listReturnedStops,
   revokePendingStopPickupOtps,
@@ -38,6 +40,7 @@ import { approveOrderCollection } from "../shipping-company/shipping-company.ser
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
+  adminOrdersQuerySchema,
   banCustomerBody,
   closeSettlementBody,
   codBlockBody,
@@ -381,6 +384,93 @@ adminOperationsRouter.get("/shipping-companies", async (_req, res) => {
     companies: companies.map((c) => ({ ...c, driversCount: countMap.get(c.id) ?? 0 })),
   });
 });
+
+/**
+ * Every order, every status, one row each, for the admin screen. Cancelled orders included: they
+ * leave the company board but they never leave this list.
+ */
+adminOperationsRouter.get(
+  "/orders",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ query: adminOrdersQuerySchema }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof adminOrdersQuerySchema>;
+
+    const driverUser = alias(users, "driver_user");
+    const companyUser = alias(users, "company_user");
+
+    const conditions = [];
+    if (query.status) {
+      conditions.push(eq(parentOrders.status, query.status));
+    }
+    if (query.driverId !== undefined) {
+      conditions.push(eq(parentOrders.driverId, query.driverId));
+    }
+    if (query.from) {
+      conditions.push(gte(parentOrders.createdAt, query.from));
+    }
+    if (query.to) {
+      conditions.push(lt(parentOrders.createdAt, query.to));
+    }
+    if (query.companyId !== undefined) {
+      const companyDriverIds = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.role, USER_ROLES.DRIVER), eq(users.shippingCompanyId, query.companyId)));
+      if (companyDriverIds.length === 0) {
+        res.json({ orders: [], total: 0, limit: query.limit, offset: query.offset });
+        return;
+      }
+      conditions.push(
+        inArray(
+          parentOrders.driverId,
+          companyDriverIds.map((d) => d.id),
+        ),
+      );
+    }
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [totalRow] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(parentOrders)
+      .where(where);
+
+    const rows = await db
+      .select({
+        id: parentOrders.id,
+        orderNumber: parentOrders.orderNumber,
+        status: parentOrders.status,
+        createdAt: parentOrders.createdAt,
+        addressSnapshot: parentOrders.addressSnapshot,
+        storesCount: parentOrders.stopsCount,
+        customerTotalPiasters: parentOrders.totalCustomerDuePiasters,
+        commissionPiasters: parentOrders.totalPlatformCommissionPiasters,
+        deliveredAt: parentOrders.deliveredAt,
+        cancelledAt: parentOrders.cancelledAt,
+        driverId: parentOrders.driverId,
+        driverName: driverUser.name,
+        companyId: driverUser.shippingCompanyId,
+        companyName: companyUser.companyName,
+      })
+      .from(parentOrders)
+      .leftJoin(driverUser, eq(parentOrders.driverId, driverUser.id))
+      .leftJoin(companyUser, eq(companyUser.id, driverUser.shippingCompanyId))
+      .where(where)
+      .orderBy(desc(parentOrders.createdAt))
+      .limit(query.limit)
+      .offset(query.offset);
+
+    res.json({
+      orders: rows.map(({ addressSnapshot, ...row }) => ({
+        ...row,
+        areaNameAr: orderAreaLabel(addressSnapshot),
+      })),
+      total: totalRow?.total ?? 0,
+      limit: query.limit,
+      offset: query.offset,
+    });
+  },
+);
 
 adminOperationsRouter.patch(
   "/orders/:id/approve-collection",

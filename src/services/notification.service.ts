@@ -7,6 +7,8 @@ import { BRAND_NAME, PARENT_ORDER_STATUSES, USER_ROLES } from "../config/constan
 import { db } from "../db/index.ts";
 import { deviceTokens, storeUsers, users } from "../db/schema/index.ts";
 import { getSocketIO } from "../realtime/socket.ts";
+import { orderAreaLabel } from "../utils/order-area.ts";
+import type { AddressSnapshot } from "../db/schema/orders.ts";
 
 export const logger = pino({
   level: env.NODE_ENV === "test" ? "silent" : "info",
@@ -228,22 +230,46 @@ export function notifyDriversOrderReady(order: { id: number; orderNumber: string
  * Socket for dashboards that are open, FCM for the ones that are not. Call this wherever an
  * order reaches ready_for_driver so a new call site cannot forget the company side.
  */
+/**
+ * The pre-acceptance announcement for a shipping company: where the order goes, what it is worth
+ * and how many stops it has. No order number, no store, no fee breakdown; the phone shows exactly
+ * what the board shows, so a company cannot learn more from a push than from the app.
+ */
+export function buildAvailableOrderAnnouncement(order: {
+  id: number;
+  stopsCount: number;
+  totalDriverPayStoresPiasters: number;
+  addressSnapshot: AddressSnapshot | null;
+}) {
+  const areaNameAr = orderAreaLabel(order.addressSnapshot);
+  return {
+    payload: {
+      parentOrderId: order.id,
+      areaNameAr,
+      // What the company actually hands the stores: the goods minus the app's commission, summed
+      // over the order's stops. Not what the customer pays, which includes the delivery fee and any
+      // debt collected at the door.
+      storePayPiasters: order.totalDriverPayStoresPiasters,
+      storesCount: order.stopsCount,
+    },
+    title: "Otlob In - طلب جديد متاح",
+    body: `طلب جديد في ${areaNameAr} - ${order.stopsCount} محل - ${order.totalDriverPayStoresPiasters / 100} ج.م للمحلات`,
+  };
+}
+
 export async function notifyOrderAvailableForDispatch(order: {
   id: number;
   orderNumber: string;
   stopsCount: number;
-  baseDeliveryFeePiasters: number;
-  extraStopsFeePiasters: number;
+  totalDriverPayStoresPiasters: number;
+  addressSnapshot: AddressSnapshot | null;
 }): Promise<void> {
   notifyDriversOrderReady(order);
 
-  const deliveryFeePiasters = order.baseDeliveryFeePiasters + order.extraStopsFeePiasters;
-  const payload = {
-    parentOrderId: order.id,
-    orderNumber: order.orderNumber,
-    stopsCount: order.stopsCount,
-    deliveryFeePiasters,
-  };
+  // Before a company takes an order it is told only where the order goes, what it will pay the
+  // stores and how many stops it has. Store names, addresses and phones stay hidden until it
+  // assigns a driver.
+  const { payload, title, body } = buildAvailableOrderAnnouncement(order);
 
   const io = getSocketIO();
   if (io) {
@@ -257,8 +283,8 @@ export async function notifyOrderAvailableForDispatch(order: {
 
   await sendPushToUsers({
     userIds: companies.map((c) => c.id),
-    title: "Otlob In - طلب جديد متاح",
-    body: `طلب ${order.orderNumber} متاح للتعيين - ${order.stopsCount} محل، رسوم التوصيل ${deliveryFeePiasters / 100} ج.`,
+    title,
+    body,
     highPrioritySound: true,
     data: { event: "company:order_available", payload: JSON.stringify(payload) },
   });

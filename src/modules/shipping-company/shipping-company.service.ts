@@ -13,10 +13,11 @@ import {
   orderStops,
   parentOrders,
   shippingCompanyProfiles,
-  stores,
   users,
 } from "../../db/schema/index.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
+import { ageFromBirthDate } from "../../utils/validation.ts";
+import { orderAreaLabel } from "../../utils/order-area.ts";
 
 export async function getCompanyProfile(companyId: number) {
   const [company] = await db
@@ -193,6 +194,100 @@ export async function getCompanyDriverOrThrow(companyId: number, driverId: numbe
   return driver;
 }
 
+/**
+ * One driver's page. Same isolation rule as the orders: a driver of another company is a 404, not
+ * a hint that he exists.
+ *
+ * The two headline numbers use the same definitions as the company stats endpoint, just without a
+ * date window:
+ * - delivered: orders whose status is `delivered` and whose driver_id is this driver. An order that
+ *   was delivered and later came back is `returned` by then, so it is counted once, as a return.
+ * - returned: orders that still have at least one stop in `returning` or `returned`, which is the
+ *   per-stop reality of a partial return. `returnedStops` counts the stops themselves.
+ * The age comes from the birthdate, never stored.
+ */
+export async function getCompanyDriverDetail(companyId: number, driverId: number) {
+  const driver = await getCompanyDriverOrThrow(companyId, driverId);
+
+  const [profile] = await db
+    .select()
+    .from(driverProfiles)
+    .where(eq(driverProfiles.userId, driverId));
+
+  const [delivered] = await db
+    .select({ orders: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(
+        eq(parentOrders.driverId, driverId),
+        eq(parentOrders.status, PARENT_ORDER_STATUSES.DELIVERED),
+      ),
+    );
+
+  const [cancelled] = await db
+    .select({ orders: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(eq(parentOrders.driverId, driverId), eq(parentOrders.status, PARENT_ORDER_STATUSES.CANCELLED)),
+    );
+
+  const [active] = await db
+    .select({ orders: sql<number>`count(*)::int` })
+    .from(parentOrders)
+    .where(
+      and(
+        eq(parentOrders.driverId, driverId),
+        inArray(parentOrders.status, [
+          PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+          PARENT_ORDER_STATUSES.IN_PICKUP,
+          PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY,
+          PARENT_ORDER_STATUSES.RETURNING,
+        ]),
+      ),
+    );
+
+  const [returns] = await db
+    .select({
+      orders: sql<number>`count(distinct ${orderStops.parentOrderId})::int`,
+      stops: sql<number>`count(*)::int`,
+    })
+    .from(orderStops)
+    .innerJoin(parentOrders, eq(orderStops.parentOrderId, parentOrders.id))
+    .where(
+      and(
+        eq(parentOrders.driverId, driverId),
+        inArray(orderStops.status, [STOP_STATUSES.RETURNING, STOP_STATUSES.RETURNED]),
+      ),
+    );
+
+  return {
+    driver: {
+      id: driver.id,
+      name: driver.name,
+      phone: driver.phone,
+      isActive: driver.isActive,
+      isBanned: driver.isBanned,
+      createdAt: driver.createdAt,
+      photoUrl: profile?.photoUrl ?? null,
+      birthDate: profile?.birthDate ?? null,
+      age: profile?.birthDate ? ageFromBirthDate(profile.birthDate) : null,
+      vehicleType: profile?.vehicleType ?? null,
+      isAvailable: profile?.isAvailable ?? false,
+      lastLocation:
+        profile?.currentLat != null && profile.currentLng != null
+          ? { lat: profile.currentLat, lng: profile.currentLng, at: profile.lastLocationAt }
+          : null,
+    },
+    stats: {
+      deliveredOrders: delivered?.orders ?? 0,
+      returnedOrders: returns?.orders ?? 0,
+      returnedStops: returns?.stops ?? 0,
+      cancelledOrders: cancelled?.orders ?? 0,
+      activeOrders: active?.orders ?? 0,
+    },
+  };
+}
+
 export async function createCompanyDriver(
   companyId: number,
   input: { name: string; phone: string; passwordHash: string; vehicleType: string },
@@ -253,18 +348,19 @@ export async function updateCompanyDriver(
   });
 }
 
-/** Ready orders that no company has claimed yet, oldest first. */
+/**
+ * The board a company picks work from. Deliberately thin: the area the order goes to, what it pays
+ * the stores and how many stops it has. Store names, addresses and phones are not in this response
+ * at all, they appear only on GET /orders/:id once the order belongs to the company, and so does
+ * the full amount collected from the customer.
+ */
 export async function listAvailableOrders(limit: number, offset: number) {
   const rows = await db
     .select({
       id: parentOrders.id,
       orderNumber: parentOrders.orderNumber,
       stopsCount: parentOrders.stopsCount,
-      totalCustomerDuePiasters: parentOrders.totalCustomerDuePiasters,
       totalDriverPayStoresPiasters: parentOrders.totalDriverPayStoresPiasters,
-      totalPlatformCommissionPiasters: parentOrders.totalPlatformCommissionPiasters,
-      baseDeliveryFeePiasters: parentOrders.baseDeliveryFeePiasters,
-      extraStopsFeePiasters: parentOrders.extraStopsFeePiasters,
       addressSnapshot: parentOrders.addressSnapshot,
       createdAt: parentOrders.createdAt,
     })
@@ -279,46 +375,20 @@ export async function listAvailableOrders(limit: number, offset: number) {
     .limit(limit)
     .offset(offset);
 
-  if (rows.length === 0) {
-    return [];
-  }
-
-  const stops = await db
-    .select({
-      parentOrderId: orderStops.parentOrderId,
-      stopId: orderStops.id,
-      stopCode: orderStops.stopCode,
-      storeId: stores.id,
-      storeName: stores.name,
-      storeAddress: stores.addressText,
-      storePhone: stores.phone,
-      storeLat: stores.lat,
-      storeLng: stores.lng,
-      driverPayStorePiasters: orderStops.driverPayStorePiasters,
-    })
-    .from(orderStops)
-    .innerJoin(stores, eq(orderStops.storeId, stores.id))
-    .where(
-      and(
-        inArray(
-          orderStops.parentOrderId,
-          rows.map((r) => r.id),
-        ),
-        eq(orderStops.status, STOP_STATUSES.ACCEPTED),
-      ),
-    );
-
   return rows.map((order) => ({
-    ...order,
-    deliveryFeePiasters: order.baseDeliveryFeePiasters + order.extraStopsFeePiasters,
-    stops: stops
-      .filter((s) => s.parentOrderId === order.id)
-      .map(({ parentOrderId: _parentOrderId, ...rest }) => rest),
+    id: order.id,
+    orderNumber: order.orderNumber,
+    areaNameAr: orderAreaLabel(order.addressSnapshot),
+    // Same number the push carries: goods minus the app's commission, summed over the stops.
+    storePayPiasters: order.totalDriverPayStoresPiasters,
+    storesCount: order.stopsCount,
+    createdAt: order.createdAt,
   }));
 }
 
 export interface CompanyOrderFilters {
   status?: string;
+  driverId?: number;
   from?: Date;
   to?: Date;
   limit: number;
@@ -334,6 +404,10 @@ export async function listCompanyOrders(companyId: number, filters: CompanyOrder
   const conditions = [inArray(parentOrders.driverId, driverIds)];
   if (filters.status) {
     conditions.push(eq(parentOrders.status, filters.status));
+  }
+  // Already scoped to this company's drivers above, so another company's id simply matches nothing.
+  if (filters.driverId !== undefined) {
+    conditions.push(eq(parentOrders.driverId, filters.driverId));
   }
   if (filters.from) {
     conditions.push(gte(parentOrders.createdAt, filters.from));

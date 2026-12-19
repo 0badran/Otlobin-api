@@ -6,6 +6,7 @@ import {
   MANUAL_STORE_OVERRIDES,
 } from "../../src/config/constants.ts";
 import { haversineDistanceMeters } from "../../src/services/geo.service.ts";
+import { buildAvailableOrderAnnouncement } from "../../src/services/notification.service.ts";
 import {
   computeCommissionPiasters,
   computeDeliveryFees,
@@ -56,6 +57,58 @@ test("Pricing: discounts, hierarchical commissions (10% & 5%), and delivery fees
     extraStopsFeePiasters: 2000,
     totalDeliveryFeePiasters: 6000,
   });
+});
+
+test("Available-order announcement carries the area, the store pay and the store count only", () => {
+  const snapshot = {
+    areaId: 1,
+    areaNameAr: "مدينة نبروه",
+    zoneId: 1,
+    zoneNameAr: "مدينة نبروه",
+    label: "البيت",
+    street: "شارع الجيش",
+    lat: 31.1,
+    lng: 31.2,
+  };
+
+  const announcement = buildAvailableOrderAnnouncement({
+    id: 42,
+    stopsCount: 3,
+    totalDriverPayStoresPiasters: 19850,
+    addressSnapshot: snapshot,
+  });
+  assert.deepEqual(Object.keys(announcement.payload).sort(), [
+    "areaNameAr",
+    "parentOrderId",
+    "storePayPiasters",
+    "storesCount",
+  ]);
+  assert.equal(announcement.payload.areaNameAr, "مدينة نبروه");
+  // The amount is what the company pays the stores, not what the customer pays.
+  assert.equal(announcement.payload.storePayPiasters, 19850);
+  assert.equal(announcement.payload.storesCount, 3);
+  assert.ok(announcement.body.includes("مدينة نبروه"));
+  assert.ok(announcement.body.includes("198.5"));
+  // No order number and no store wording in what lands on the phone.
+  assert.equal(announcement.body.includes("42"), false);
+  assert.equal(announcement.body.toLowerCase().includes("store"), false);
+
+  // No area in the snapshot: fall back to the zone, then to a neutral label.
+  const zoneOnly = buildAvailableOrderAnnouncement({
+    id: 43,
+    stopsCount: 1,
+    totalDriverPayStoresPiasters: 900,
+    addressSnapshot: { ...snapshot, areaNameAr: "  ", zoneNameAr: "القرى المجاورة" },
+  });
+  assert.equal(zoneOnly.payload.areaNameAr, "القرى المجاورة");
+
+  const nothing = buildAvailableOrderAnnouncement({
+    id: 44,
+    stopsCount: 1,
+    totalDriverPayStoresPiasters: 900,
+    addressSnapshot: null,
+  });
+  assert.equal(nothing.payload.areaNameAr, "منطقة غير محددة");
 });
 
 test("Smart Auto-Proceed vs Auto-Cancel decision logic", () => {

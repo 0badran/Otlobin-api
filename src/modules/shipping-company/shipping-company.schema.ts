@@ -85,6 +85,8 @@ export const companyOrdersQuerySchema = pageSchema
         PARENT_ORDER_STATUSES.CANCELLED,
       ])
       .optional(),
+    /** Narrows the list to one driver's orders, for the driver page. */
+    driverId: z.coerce.number().int().positive().optional(),
     from: cairoDateSchema.optional(),
     to: cairoDateSchema.optional(),
   })

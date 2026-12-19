@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   DELIVERY_FAILURE_REASONS,
   ORDER_ISSUE_STATUSES,
+  PARENT_ORDER_STATUSES,
   STOP_STATUSES,
   UNIT_TYPES,
   VEHICLE_TYPES,
@@ -152,6 +153,38 @@ export const banCustomerBody = z.object({
 });
 
 export const codBlockBody = z.object({ isCodBlocked: z.boolean() });
+
+/**
+ * The admin order list. Every status is allowed, cancelled included, and the company filter is the
+ * company the driver belongs to, which is also the company name shown on the row.
+ */
+export const adminOrdersQuerySchema = z
+  .object({
+    status: z
+      .enum([
+        PARENT_ORDER_STATUSES.AWAITING_STORES,
+        PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION,
+        PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
+        PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+        PARENT_ORDER_STATUSES.IN_PICKUP,
+        PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY,
+        PARENT_ORDER_STATUSES.DELIVERED,
+        PARENT_ORDER_STATUSES.RETURNING,
+        PARENT_ORDER_STATUSES.RETURNED,
+        PARENT_ORDER_STATUSES.CANCELLED,
+      ])
+      .optional(),
+    companyId: z.coerce.number().int().positive().optional(),
+    driverId: z.coerce.number().int().positive().optional(),
+    from: cairoDateSchema.optional(),
+    to: cairoDateSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    offset: z.coerce.number().int().min(0).default(0),
+  })
+  .refine((data) => !data.from || !data.to || data.from.getTime() < data.to.getTime(), {
+    message: "'from' must be strictly before 'to'",
+    path: ["to"],
+  });
 
 export const returnsQuerySchema = z
   .object({

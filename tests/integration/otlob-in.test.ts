@@ -5,7 +5,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import sharp from "sharp";
 import request from "supertest";
 import { createApp } from "../../src/app.ts";
-import { LEDGER_ENTRY_TYPES } from "../../src/config/constants.ts";
+import {
+  LEDGER_ENTRY_TYPES,
+  PARENT_ORDER_STATUSES,
+  STOP_STATUSES,
+} from "../../src/config/constants.ts";
 import { backfillLegacyReturnLedger } from "../../src/db/backfill-return-ledger.ts";
 import { db, pool } from "../../src/db/index.ts";
 import {
@@ -2044,11 +2048,37 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
       .set("Authorization", `Bearer ${tokenA}`);
     assert.equal(available.status, 200);
     assert.ok(Array.isArray(available.body.orders));
-    if (available.body.orders.length > 0) {
-      const sample = available.body.orders[0];
-      assert.ok(sample.stops[0].storeLat);
-      assert.ok(sample.stops[0].storePhone);
+
+    // Before a company takes the order the board shows the area, the amount and the stop count,
+    // and nothing about the stores. The board is oldest first and shared with leftover orders from
+    // earlier runs, so page until this order shows up.
+    let onBoard = available.body.orders.find((o: { id: number }) => o.id === orderId);
+    for (let offset = 100; !onBoard && offset <= 500; offset += 100) {
+      const page = await request(app)
+        .get(`/api/v1/shipping-company/orders/available?limit=100&offset=${offset}`)
+        .set("Authorization", `Bearer ${tokenA}`);
+      onBoard = page.body.orders.find((o: { id: number }) => o.id === orderId);
+      if (page.body.orders.length < 100) {
+        break;
+      }
     }
+    assert.ok(onBoard, "the order should be on the available board");
+    assert.equal(onBoard.areaNameAr, "مدينة نبروه");
+    assert.equal(onBoard.storesCount, 1);
+    // What the company pays the stores, not what the customer pays.
+    assert.equal(onBoard.storePayPiasters, checkout.body.order.totalDriverPayStoresPiasters);
+    assert.ok(onBoard.storePayPiasters < checkout.body.order.totalCustomerDuePiasters);
+    assert.equal(onBoard.stops, undefined);
+    assert.equal(onBoard.deliveryFeePiasters, undefined);
+    // Nothing about the shops: no names, addresses, phones or coordinates anywhere in the entry.
+    assert.deepEqual(Object.keys(onBoard).sort(), [
+      "areaNameAr",
+      "createdAt",
+      "id",
+      "orderNumber",
+      "storePayPiasters",
+      "storesCount",
+    ]);
 
     const wrongCompany = await request(app)
       .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
@@ -2257,6 +2287,149 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
       feeRow.amountPiasters + checkout.body.order.subtotalPiasters,
       checkout.body.order.totalCustomerDuePiasters,
     );
+  });
+
+  await t.test("the driver page carries his data, his delivered and his returned counts", async () => {
+    // The driver sets a birthdate from his own profile; the page shows the age, not the date only.
+    const birth = await request(app)
+      .patch("/api/v1/driver/profile")
+      .set("Authorization", `Bearer ${driverToken}`)
+      .send({ birthDate: "1999-02-07" });
+    assert.equal(birth.status, 200, JSON.stringify(birth.body));
+
+    const detail = await request(app)
+      .get(`/api/v1/shipping-company/drivers/${driverId}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+
+    assert.equal(detail.body.driver.id, driverId);
+    assert.equal(detail.body.driver.phone, driverPhone);
+    assert.equal(detail.body.driver.vehicleType, "motorcycle");
+    assert.equal(detail.body.driver.isActive, true);
+    assert.equal(detail.body.driver.birthDate, "1999-02-07");
+    assert.equal(detail.body.driver.age, 27);
+    // He arrived at the stop earlier, so his last position is the one he sent.
+    assert.equal(detail.body.driver.lastLocation.lat, 31.189);
+    assert.equal(detail.body.driver.lastLocation.lng, 31.301);
+
+    assert.equal(detail.body.stats.deliveredOrders, 1);
+    assert.equal(detail.body.stats.returnedOrders, 0);
+    assert.equal(detail.body.stats.returnedStops, 0);
+    assert.equal(detail.body.stats.activeOrders, 0);
+    assert.equal(detail.body.stats.cancelledOrders, 0);
+
+    // Same definition as the company stats, which report this single driver's work. A wide window,
+    // because the fee test above backdated this order's delivery into 2025.
+    const companyStats = await request(app)
+      .get("/api/v1/shipping-company/stats?from=2025-01-01&to=2026-12-31")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(detail.body.stats.deliveredOrders, companyStats.body.stats.orders.delivered);
+    assert.equal(detail.body.stats.returnedOrders, companyStats.body.stats.orders.returned);
+
+    // Another company gets a 404, a customer is refused outright.
+    const otherCompany = await request(app)
+      .get(`/api/v1/shipping-company/drivers/${driverId}`)
+      .set("Authorization", `Bearer ${tokenB}`);
+    assert.equal(otherCompany.status, 404);
+
+    const asCustomer = await request(app)
+      .get(`/api/v1/shipping-company/drivers/${driverId}`)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(asCustomer.status, 403);
+
+    // The orders list filters by driver, and cannot be pointed at another company's driver.
+    const hisOrders = await request(app)
+      .get(`/api/v1/shipping-company/orders?driverId=${driverId}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(hisOrders.status, 200, JSON.stringify(hisOrders.body));
+    assert.equal(hisOrders.body.orders.length, 1);
+    assert.equal(hisOrders.body.orders[0].driverId, driverId);
+
+    const notHis = await request(app)
+      .get("/api/v1/shipping-company/orders?driverId=999999")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(notHis.body.orders.length, 0);
+
+    // The order comes back: delivered stops counting as delivered, the stop counts as a return.
+    await db
+      .update(orderStops)
+      .set({ status: STOP_STATUSES.RETURNED, returnedAt: new Date() })
+      .where(eq(orderStops.id, stopId));
+    await db
+      .update(parentOrders)
+      .set({ status: PARENT_ORDER_STATUSES.RETURNED })
+      .where(eq(parentOrders.id, orderId));
+
+    const afterReturn = await request(app)
+      .get(`/api/v1/shipping-company/drivers/${driverId}`)
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(afterReturn.body.stats.deliveredOrders, 0);
+    assert.equal(afterReturn.body.stats.returnedOrders, 1);
+    assert.equal(afterReturn.body.stats.returnedStops, 1);
+  });
+
+  await t.test("the admin order list shows every status with company, driver and amounts", async () => {
+    const list = await request(app)
+      .get("/api/v1/admin/orders?limit=100")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.ok(list.body.total >= 1);
+
+    const row = list.body.orders.find((o: { id: number }) => o.id === orderId);
+    assert.ok(row, "the order should be in the admin list");
+    assert.equal(row.orderNumber, checkout.body.order.orderNumber);
+    assert.equal(row.status, "returned");
+    assert.equal(row.companyId, companyAId);
+    assert.equal(row.companyName, "Nabroh Logistics");
+    assert.equal(row.driverId, driverId);
+    assert.equal(row.driverName, "سائق الشركة");
+    assert.equal(row.areaNameAr, "مدينة نبروه");
+    assert.equal(row.storesCount, 1);
+    assert.equal(row.customerTotalPiasters, checkout.body.order.totalCustomerDuePiasters);
+    assert.equal(row.commissionPiasters, checkout.body.order.totalPlatformCommissionPiasters);
+
+    // Every status is reachable, cancelled included, and the filters narrow rather than widen.
+    const byStatus = await request(app)
+      .get("/api/v1/admin/orders?status=returned&limit=100")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(byStatus.status, 200);
+    assert.ok(byStatus.body.orders.some((o: { id: number }) => o.id === orderId));
+
+    const cancelledOnly = await request(app)
+      .get("/api/v1/admin/orders?status=cancelled&limit=100")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(cancelledOnly.status, 200);
+    assert.ok(cancelledOnly.body.orders.every((o: { status: string }) => o.status === "cancelled"));
+
+    const byCompany = await request(app)
+      .get(`/api/v1/admin/orders?companyId=${companyAId}&limit=100`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.ok(byCompany.body.orders.some((o: { id: number }) => o.id === orderId));
+
+    const otherCompany = await request(app)
+      .get(`/api/v1/admin/orders?companyId=${companyBId}&limit=100`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(
+      otherCompany.body.orders.some((o: { id: number }) => o.id === orderId),
+      false,
+    );
+
+    const byDriver = await request(app)
+      .get(`/api/v1/admin/orders?driverId=${driverId}&limit=100`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.ok(byDriver.body.orders.every((o: { driverId: number }) => o.driverId === driverId));
+
+    const paged = await request(app)
+      .get("/api/v1/admin/orders?limit=1&offset=0")
+      .set("Authorization", `Bearer ${adminToken}`);
+    assert.equal(paged.body.orders.length, 1);
+    assert.equal(paged.body.limit, 1);
+    assert.ok(paged.body.total >= 1);
+
+    const asCompany = await request(app)
+      .get("/api/v1/admin/orders")
+      .set("Authorization", `Bearer ${tokenA}`);
+    assert.equal(asCompany.status, 403);
   });
 });
 

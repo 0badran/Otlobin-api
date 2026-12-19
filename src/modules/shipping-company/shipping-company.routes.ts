@@ -23,6 +23,7 @@ import {
   assignDriverToOrder,
   confirmOrderCollection,
   createCompanyDriver,
+  getCompanyDriverDetail,
   getCompanyProfile,
   getCompanyStats,
   hasCompanyAddress,
@@ -108,6 +109,15 @@ shippingCompanyRoutes.get("/drivers", async (req, res) => {
   const drivers = await listCompanyDrivers(req.user!.id);
   res.json({ drivers });
 });
+
+shippingCompanyRoutes.get(
+  "/drivers/:id",
+  validate({ params: companyIdParam }),
+  async (req, res) => {
+    const detail = await getCompanyDriverDetail(req.user!.id, Number(req.params.id));
+    res.json(detail);
+  },
+);
 
 shippingCompanyRoutes.post(
   "/drivers",
