@@ -21,8 +21,10 @@ import {
   computeDeliveryFees,
   computeEstimatedDeliveryMinutes,
   getVariantNetPrice,
+  describeItemUnavailability,
   isCatalogItemAvailable,
   resolveCommissionBps,
+  type ItemUnavailabilityReason,
 } from "./pricing.service.ts";
 import { computeStoreOpenMap } from "./store-hours.service.ts";
 import { badRequest, notFound } from "../utils/errors.ts";
@@ -71,6 +73,7 @@ export interface StoreGroupPreview {
   storeName: string;
   categoryId: number;
   isCurrentlyOpen: boolean;
+  hasUnavailableItems: boolean;
   subtotalPiasters: number;
   commissionPiasters: number;
   driverPayStorePiasters: number;
@@ -91,6 +94,8 @@ export interface StoreGroupPreview {
     commissionRateBps: number;
     commissionPiasters: number;
     isAvailable: boolean;
+    unavailableReason: ItemUnavailabilityReason | null;
+    unavailableMessage: string | null;
     imageUrl: string | null;
   }>;
 }
@@ -98,6 +103,7 @@ export interface StoreGroupPreview {
 export interface CartPreviewResult {
   cartId: number;
   stores: StoreGroupPreview[];
+  hasUnavailableItems: boolean;
   stopsCount: number;
   subtotalPiasters: number;
   deliveryFeeBreakdown: {
@@ -191,6 +197,7 @@ export async function buildCartPreview(
         storeName: row.store.name,
         categoryId: row.store.categoryId,
         isCurrentlyOpen: storeOpen,
+        hasUnavailableItems: false,
         subtotalPiasters: 0,
         commissionPiasters: 0,
         driverPayStorePiasters: 0,
@@ -209,6 +216,10 @@ export async function buildCartPreview(
     );
     const commission = computeCommissionPiasters(totalPrice, rateBps);
     const itemAvailable = isCatalogItemAvailable(row.product, row.variant);
+    const unavailability = describeItemUnavailability(row.product, row.variant);
+    if (unavailability) {
+      group.hasUnavailableItems = true;
+    }
 
     group.subtotalPiasters += totalPrice;
     group.commissionPiasters += commission;
@@ -230,6 +241,8 @@ export async function buildCartPreview(
       commissionRateBps: rateBps,
       commissionPiasters: commission,
       isAvailable: itemAvailable,
+      unavailableReason: unavailability?.reason ?? null,
+      unavailableMessage: unavailability?.message ?? null,
       imageUrl: firstImageByProduct.get(row.product.id) ?? null,
     });
   }
@@ -309,6 +322,7 @@ export async function buildCartPreview(
   return {
     cartId: cart.id,
     stores: storeGroups,
+    hasUnavailableItems: storeGroups.some((group) => group.hasUnavailableItems),
     stopsCount,
     subtotalPiasters,
     deliveryFeeBreakdown,

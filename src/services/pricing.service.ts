@@ -65,6 +65,55 @@ export function isCatalogItemAvailable(
   return !product.isArchived && !variant.isArchived && product.isAvailable && variant.isAvailable;
 }
 
+export const ITEM_UNAVAILABILITY_REASONS = {
+  PRODUCT_ARCHIVED: "PRODUCT_ARCHIVED",
+  PRODUCT_PAUSED: "PRODUCT_PAUSED",
+  VARIANT_ARCHIVED: "VARIANT_ARCHIVED",
+  VARIANT_PAUSED: "VARIANT_PAUSED",
+} as const;
+export type ItemUnavailabilityReason =
+  (typeof ITEM_UNAVAILABILITY_REASONS)[keyof typeof ITEM_UNAVAILABILITY_REASONS];
+
+export interface ItemUnavailability {
+  reason: ItemUnavailabilityReason;
+  message: string;
+}
+
+/**
+ * Why one cart line cannot be bought right now, in the form the app shows. The product side wins
+ * over the variant side: a product the store archived explains more than a size it paused.
+ */
+export function describeItemUnavailability(
+  product: { isArchived: boolean; isAvailable: boolean },
+  variant: { isArchived: boolean; isAvailable: boolean },
+): ItemUnavailability | null {
+  if (product.isArchived) {
+    return {
+      reason: ITEM_UNAVAILABILITY_REASONS.PRODUCT_ARCHIVED,
+      message: "The store removed this product from its catalogue",
+    };
+  }
+  if (!product.isAvailable) {
+    return {
+      reason: ITEM_UNAVAILABILITY_REASONS.PRODUCT_PAUSED,
+      message: "The store paused this product",
+    };
+  }
+  if (variant.isArchived) {
+    return {
+      reason: ITEM_UNAVAILABILITY_REASONS.VARIANT_ARCHIVED,
+      message: "The store removed this size from its catalogue",
+    };
+  }
+  if (!variant.isAvailable) {
+    return {
+      reason: ITEM_UNAVAILABILITY_REASONS.VARIANT_PAUSED,
+      message: "This size is out of stock",
+    };
+  }
+  return null;
+}
+
 /**
  * Validates that requested quantity does not exceed the product's per-order limit.
  */
