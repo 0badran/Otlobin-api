@@ -1,11 +1,10 @@
 import bcrypt from "bcryptjs";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { PARENT_ORDER_STATUSES, STOP_STATUSES, USER_ROLES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import {
-  deliveryAreas,
   driverProfiles,
   orderStops,
   parentOrders,
@@ -16,13 +15,12 @@ import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts"
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { saveCompressedImage } from "../../services/image.service.ts";
-import { getOrderDeliveryFeeTotal } from "../../services/pricing.service.ts";
+import { isStopDropped } from "../../services/order-lifecycle.service.ts";
 import { getSocketIO } from "../../realtime/socket.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
 import { ageFromBirthDate } from "../../utils/validation.ts";
 import {
-  driverAvailabilityBody,
   driverLocationBody,
   driverPasswordBody,
   driverProfileBody,
@@ -31,7 +29,6 @@ import {
   parentOrderIdParam,
 } from "./driver.schema.ts";
 import {
-  acceptReadyOrder,
   arriveAtStop,
   completeOrderDelivery,
   failOrderDelivery,
@@ -55,17 +52,6 @@ async function fetchStopsWithStoreInfo(orderIds: number[], acceptedOnly = false)
 }
 
 driverRouter.use(requireAuth, requireRoles(USER_ROLES.DRIVER));
-
-driverRouter.patch("/availability", validate({ body: driverAvailabilityBody }), async (req, res) => {
-  const { isAvailable } = req.body as z.infer<typeof driverAvailabilityBody>;
-  const [profile] = await db
-    .update(driverProfiles)
-    .set({ isAvailable })
-    .where(eq(driverProfiles.userId, req.user!.id))
-    .returning();
-  if (!profile) throw notFound("Driver profile not found");
-  res.json({ driverProfile: profile });
-});
 
 driverRouter.post("/location", validate({ body: driverLocationBody }), async (req, res) => {
   const { lat, lng } = req.body as z.infer<typeof driverLocationBody>;
@@ -197,40 +183,14 @@ driverRouter.patch("/password", validate({ body: driverPasswordBody }), async (r
   });
 });
 
-driverRouter.get("/orders/available", async (_req, res) => {
-  const orders = await db
-    .select({ order: parentOrders, areaNameAr: deliveryAreas.nameAr })
-    .from(parentOrders)
-    .innerJoin(deliveryAreas, eq(parentOrders.deliveryAreaId, deliveryAreas.id))
-    .where(and(eq(parentOrders.status, PARENT_ORDER_STATUSES.READY_FOR_DRIVER), isNull(parentOrders.driverId)))
-    .orderBy(desc(parentOrders.createdAt));
-
-  const orderIds = orders.map((o) => o.order.id);
-  const stops = await fetchStopsWithStoreInfo(orderIds, true);
-
-  res.json({
-    orders: orders.map((o) => ({
-      id: o.order.id,
-      orderNumber: o.order.orderNumber,
-      areaNameAr: o.areaNameAr,
-      stopsCount: o.order.stopsCount,
-      totalDriverPayStoresPiasters: o.order.totalDriverPayStoresPiasters,
-      deliveryFeePiasters: getOrderDeliveryFeeTotal(o.order),
-      appliedDebtPiasters: o.order.appliedDebtPiasters,
-      totalCustomerDuePiasters: o.order.totalCustomerDuePiasters,
-      stops: stops
-        .filter((s) => s.stop.parentOrderId === o.order.id)
-        .map((s) => ({
-          stopId: s.stop.id,
-          stopCode: s.stop.stopCode,
-          storeName: s.storeName,
-          storeAddress: s.storeAddress,
-          driverPayStorePiasters: s.stop.driverPayStorePiasters,
-        })),
-    })),
-  });
-});
-
+/**
+ * Everything the driver has to work, and only that: the company assigns, so there is no pool.
+ *
+ * The customer's address and phone stay hidden until the last store's pickup OTP has been verified,
+ * which is exactly when the order becomes out_for_delivery. Until then the driver gets the stops he
+ * has to visit and a pickup counter; he has no reason to call the customer before he is carrying
+ * the goods.
+ */
 driverRouter.get("/orders/active", async (req, res) => {
   const orders = await db
     .select()
@@ -251,24 +211,37 @@ driverRouter.get("/orders/active", async (req, res) => {
   const orderIds = orders.map((o) => o.id);
   const stops = await fetchStopsWithStoreInfo(orderIds);
 
+  const customerIds = [...new Set(orders.map((o) => o.customerId))];
+  const customers =
+    customerIds.length === 0
+      ? []
+      : await db
+          .select({ id: users.id, name: users.name, phone: users.phone })
+          .from(users)
+          .where(inArray(users.id, customerIds));
+  const customerById = new Map(customers.map((c) => [c.id, c]));
+
   res.json({
-    orders: orders.map((o) => ({
-      ...o,
-      stops: stops
-        .filter((s) => s.stop.parentOrderId === o.id)
-        .map((s) => ({ ...s.stop, storeName: s.storeName, storeAddress: s.storeAddress })),
-    })),
+    orders: orders.map((order) => {
+      const orderStops = stops
+        .filter((s) => s.stop.parentOrderId === order.id)
+        .map((s) => ({ ...s.stop, storeName: s.storeName, storeAddress: s.storeAddress }));
+      const activeStops = orderStops.filter((s) => !isStopDropped(s.status));
+      const pickedUpStops = activeStops.filter((s) => s.status === STOP_STATUSES.PICKED_UP).length;
+      const customerUnlocked = order.status === PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY;
+      const customer = customerById.get(order.customerId);
+      const { addressSnapshot, ...rest } = order;
+
+      return {
+        ...rest,
+        pickupProgress: { pickedUpStops, totalStops: activeStops.length },
+        addressSnapshot: customerUnlocked ? addressSnapshot : null,
+        customer: customerUnlocked && customer ? { name: customer.name, phone: customer.phone } : null,
+        stops: orderStops,
+      };
+    }),
   });
 });
-
-driverRouter.post(
-  "/orders/:parentOrderId/accept",
-  validate({ params: parentOrderIdParam }),
-  async (req, res) => {
-    const order = await acceptReadyOrder(req.user!.id, Number(req.params.parentOrderId));
-    res.json({ order });
-  },
-);
 
 driverRouter.post(
   "/stops/:stopId/arrive",

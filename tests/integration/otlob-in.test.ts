@@ -88,8 +88,12 @@ let fifthStoreVariantId = 0;
 
 let driver1Token = "";
 let driver1Phone = "";
+let driver1Id = 0;
 let driver2Token = "";
+let driver3Token = "";
+let driver3Id = 0;
 let fixtureCompanyToken = "";
+let fixtureCompany2Token = "";
 
 async function loginStaff(phone: string, password: string): Promise<string> {
   const res = await request(app).post("/api/v1/auth/staff/login").send({ phone, password });
@@ -376,6 +380,7 @@ before(async () => {
     .set("Authorization", `Bearer ${fixtureCompanyToken}`)
     .send({ name: "سائق أول", phone: mkPhone("01111") });
   assert.equal(d1.status, 201);
+  driver1Id = d1.body.driver.id as number;
   driver1Phone = d1.body.driver.phone;
   driver1Token = await loginStaff(driver1Phone, driver1Phone);
 
@@ -385,6 +390,27 @@ before(async () => {
     .send({ name: "سائق تاني", phone: mkPhone("01112") });
   assert.equal(d2.status, 201);
   driver2Token = await loginStaff(d2.body.driver.phone, d2.body.driver.phone);
+
+  // A second company with its own driver, for the race over one order.
+  const company2Res = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      name: "Fixture Rival",
+      companyName: "Fixture Rival",
+      phone: mkPhone("01113"),
+      password: "Company@123456",
+    });
+  assert.equal(company2Res.status, 201);
+  fixtureCompany2Token = await loginStaff(mkPhone("01113"), "Company@123456");
+
+  const d3 = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${fixtureCompany2Token}`)
+    .send({ name: "سائق تالت", phone: mkPhone("01114") });
+  assert.equal(d3.status, 201);
+  driver3Id = d3.body.driver.id as number;
+  driver3Token = await loginStaff(d3.body.driver.phone, d3.body.driver.phone);
 });
 
 after(async () => {
@@ -651,18 +677,22 @@ test("Multi-Stop full lifecycle: Shortage, Store Replacement, Concurrency, Soft 
     .set("Authorization", `Bearer ${cust.accessToken}`);
   assert.equal(custPrep.body.order.displayStatus, "preparing_order");
 
-  // Concurrency test: two drivers try accepting the same order simultaneously
-  const [d1Acc, d2Acc] = await Promise.all([
+  // Concurrency: two companies race to take the same order. The row lock lets exactly one win.
+  const [c1Acc, c2Acc] = await Promise.all([
     request(app)
-      .post(`/api/v1/driver/orders/${orderId}/accept`)
-      .set("Authorization", `Bearer ${driver1Token}`),
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id }),
     request(app)
-      .post(`/api/v1/driver/orders/${orderId}/accept`)
-      .set("Authorization", `Bearer ${driver2Token}`),
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompany2Token}`)
+      .send({ driverId: driver3Id }),
   ]);
-  const statuses = [d1Acc.status, d2Acc.status].sort();
+  const statuses = [c1Acc.status, c2Acc.status].sort();
   assert.deepEqual(statuses, [200, 409]);
-  const winningDriverToken = d1Acc.status === 200 ? driver1Token : driver2Token;
+  const loser = c1Acc.status === 200 ? c2Acc : c1Acc;
+  assert.equal(loser.body.error.code, "ORDER_ALREADY_ASSIGNED");
+  const winningDriverToken = c1Acc.status === 200 ? driver1Token : driver3Token;
 
   // Hard geofence blocks >3km arrival
   const farArrive = await request(app)
@@ -887,8 +917,9 @@ test("COD Failure Debt Lifecycle, Return OTP Commission Reversal & 2nd-Strike Au
       .post(`/api/v1/store/stops/${stopId}/accept`)
       .set("Authorization", `Bearer ${bakeryStaffToken}`);
     await request(app)
-      .post(`/api/v1/driver/orders/${orderId}/accept`)
-      .set("Authorization", `Bearer ${driver1Token}`);
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
     const arr = await request(app)
       .post(`/api/v1/driver/stops/${stopId}/arrive`)
       .set("Authorization", `Bearer ${driver1Token}`)
@@ -1215,9 +1246,10 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     assert.equal(acc.status, 200);
 
     const drvAcc = await request(app)
-      .post(`/api/v1/driver/orders/${orderId}/accept`)
-      .set("Authorization", `Bearer ${driverToken}`);
-    assert.equal(drvAcc.status, 200);
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    assert.equal(drvAcc.status, 200, JSON.stringify(drvAcc.body));
 
     const arr = await request(app)
       .post(`/api/v1/driver/stops/${stopId}/arrive`)
@@ -1262,8 +1294,9 @@ test("Weekly settlements: ledger attribution, Cairo TZ, overlap/gap guards, retr
     .post(`/api/v1/store/stops/${failStopId}/accept`)
     .set("Authorization", `Bearer ${bakeryStaffToken}`);
   await request(app)
-    .post(`/api/v1/driver/orders/${failOrderId}/accept`)
-    .set("Authorization", `Bearer ${driver1Token}`);
+    .post(`/api/v1/shipping-company/orders/${failOrderId}/assign-driver`)
+    .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+    .send({ driverId: driver1Id });
   const arrFail = await request(app)
     .post(`/api/v1/driver/stops/${failStopId}/arrive`)
     .set("Authorization", `Bearer ${driver1Token}`)
@@ -1602,8 +1635,9 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
       .post(`/api/v1/store/stops/${stopId}/accept`)
       .set("Authorization", `Bearer ${bakeryStaffToken}`);
     await request(app)
-      .post(`/api/v1/driver/orders/${orderId}/accept`)
-      .set("Authorization", `Bearer ${driver1Token}`);
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
     const arr = await request(app)
       .post(`/api/v1/driver/stops/${stopId}/arrive`)
       .set("Authorization", `Bearer ${driver1Token}`)
@@ -3194,5 +3228,261 @@ test("Settlement carry: unapproved commission rolls once, then blocks the close"
         ),
       );
     assert.equal(row.settlementId, close.body.settlement.id);
+  });
+});
+
+test("Driver flow: assigned work only, customer hidden until the last pickup, company can swap the driver", async (t) => {
+  const base = String(Date.now()).slice(-7);
+  const companyPhone = `015${base}1`;
+  const otherCompanyPhone = `015${base}2`;
+  const driverAPhone = `012${base}3`;
+  const driverBPhone = `012${base}4`;
+  const outsiderPhone = `012${base}5`;
+
+  const company = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ name: "Flow Co", companyName: "Flow Co", phone: companyPhone, password: "Flow@123456" });
+  assert.equal(company.status, 201, JSON.stringify(company.body));
+  const companyToken = await loginStaff(companyPhone, "Flow@123456");
+
+  const otherCompany = await request(app)
+    .post("/api/v1/admin/shipping-companies")
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({
+      name: "Other Flow Co",
+      companyName: "Other Flow Co",
+      phone: otherCompanyPhone,
+      password: "Flow@123456",
+    });
+  assert.equal(otherCompany.status, 201, JSON.stringify(otherCompany.body));
+  const otherCompanyToken = await loginStaff(otherCompanyPhone, "Flow@123456");
+
+  const driverA = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${companyToken}`)
+    .send({ name: "سائق أ", phone: driverAPhone });
+  assert.equal(driverA.status, 201);
+  const driverAId = driverA.body.driver.id as number;
+  const driverAToken = await loginStaff(driverAPhone, driverAPhone);
+
+  const driverB = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${companyToken}`)
+    .send({ name: "سائق ب", phone: driverBPhone });
+  assert.equal(driverB.status, 201);
+  const driverBId = driverB.body.driver.id as number;
+
+  const outsider = await request(app)
+    .post("/api/v1/shipping-company/drivers")
+    .set("Authorization", `Bearer ${otherCompanyToken}`)
+    .send({ name: "سائق غريب", phone: outsiderPhone });
+  assert.equal(outsider.status, 201);
+  const outsiderId = outsider.body.driver.id as number;
+
+  let seq = 0;
+  const makeReadyOrder = async (customerName: string) => {
+    seq += 1;
+    const customerPhone = `010${base}${seq}`.slice(0, 11);
+    const cust = await loginCustomer(customerPhone, customerName);
+    const addrRes = await request(app)
+      .post("/api/v1/customer/addresses")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({
+        areaId: nabrohAreaId,
+        label: "البيت",
+        street: "شارع الجيش",
+        lat: 31.189,
+        lng: 31.301,
+        isDefault: true,
+      });
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    const checkout = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set("Authorization", `Bearer ${cust.accessToken}`)
+      .send({ addressId: addrRes.body.address.id });
+    assert.equal(checkout.status, 201, JSON.stringify(checkout.body));
+    const stopId = checkout.body.stops[0].id as number;
+    const accepted = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    return { orderId: checkout.body.order.id as number, stopId, customerPhone, customerName };
+  };
+
+  const order = await makeReadyOrder("عميل مسار السواق");
+
+  await t.test("a driver sees nothing until the company assigns, and then only that order", async () => {
+    const before = await request(app)
+      .get("/api/v1/driver/orders/active")
+      .set("Authorization", `Bearer ${driverAToken}`);
+    assert.equal(before.status, 200);
+    assert.equal(before.body.orders.length, 0);
+
+    const assigned = await request(app)
+      .post(`/api/v1/shipping-company/orders/${order.orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverAId });
+    assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
+
+    const after = await request(app)
+      .get("/api/v1/driver/orders/active")
+      .set("Authorization", `Bearer ${driverAToken}`);
+    assert.equal(after.status, 200);
+    assert.equal(after.body.orders.length, 1);
+    const mine = after.body.orders[0];
+    assert.equal(mine.id, order.orderId);
+    assert.equal(mine.status, "driver_assigned");
+    assert.deepEqual(mine.pickupProgress, { pickedUpStops: 0, totalStops: 1 });
+    // The customer is not in the payload yet, but the store is.
+    assert.equal(mine.addressSnapshot, null);
+    assert.equal(mine.customer, null);
+    assert.equal(mine.stops[0].storeName.length > 0, true);
+    assert.equal(mine.stops[0].driverPayStorePiasters > 0, true);
+    assert.equal(typeof mine.stops[0].stopCode, "string");
+  });
+
+  await t.test("the customer appears only once the last pickup OTP is verified", async () => {
+    const arrived = await request(app)
+      .post(`/api/v1/driver/stops/${order.stopId}/arrive`)
+      .set("Authorization", `Bearer ${driverAToken}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    assert.equal(arrived.status, 200, JSON.stringify(arrived.body));
+
+    // Still in pickup: the address stays hidden even after arriving.
+    const inPickup = await request(app)
+      .get("/api/v1/driver/orders/active")
+      .set("Authorization", `Bearer ${driverAToken}`);
+    assert.equal(inPickup.body.orders[0].status, "driver_assigned");
+    assert.equal(inPickup.body.orders[0].addressSnapshot, null);
+    assert.equal(inPickup.body.orders[0].customer, null);
+
+    const verified = await request(app)
+      .post(`/api/v1/store/stops/${order.stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arrived.body.pickupCode });
+    assert.equal(verified.status, 200, JSON.stringify(verified.body));
+
+    const unlocked = await request(app)
+      .get("/api/v1/driver/orders/active")
+      .set("Authorization", `Bearer ${driverAToken}`);
+    const current = unlocked.body.orders[0];
+    assert.equal(current.status, "out_for_delivery");
+    assert.equal(current.pickupProgress.pickedUpStops, 1);
+    assert.equal(current.pickupProgress.totalStops, 1);
+    assert.equal(current.addressSnapshot.street, "شارع الجيش");
+    assert.equal(current.addressSnapshot.lat, 31.189);
+    assert.equal(current.customer.name, order.customerName);
+    assert.equal(current.customer.phone, order.customerPhone);
+  });
+
+  await t.test("the company swaps the driver before delivery", async () => {
+    const second = await makeReadyOrder("عميل التبديل");
+    await request(app)
+      .post(`/api/v1/shipping-company/orders/${second.orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverAId });
+
+    const swapped = await request(app)
+      .patch(`/api/v1/shipping-company/orders/${second.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverBId });
+    assert.equal(swapped.status, 200, JSON.stringify(swapped.body));
+    assert.equal(swapped.body.order.driverId, driverBId);
+    assert.equal(swapped.body.order.previousDriverId, driverAId);
+
+    const sameAgain = await request(app)
+      .patch(`/api/v1/shipping-company/orders/${second.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverBId });
+    assert.equal(sameAgain.status, 400, JSON.stringify(sameAgain.body));
+    assert.equal(sameAgain.body.error.code, "DRIVER_ALREADY_ASSIGNED");
+
+    const outsiderDriver = await request(app)
+      .patch(`/api/v1/shipping-company/orders/${second.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: outsiderId });
+    assert.equal(outsiderDriver.status, 404);
+
+    const otherCompanyOrder = await request(app)
+      .patch(`/api/v1/shipping-company/orders/${second.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${otherCompanyToken}`)
+      .send({ driverId: outsiderId });
+    assert.equal(otherCompanyOrder.status, 404);
+
+    // The order the first driver already picked up is past the swap window.
+    const tooLate = await request(app)
+      .patch(`/api/v1/shipping-company/orders/${order.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverBId });
+    assert.equal(tooLate.status, 400, JSON.stringify(tooLate.body));
+    assert.equal(tooLate.body.error.code, "INVALID_ORDER_STATE");
+  });
+
+  await t.test("the admin repairs assignments but no longer dispatches", async () => {
+    const waiting = await makeReadyOrder("عميل الأدمن");
+
+    const adminDispatch = await request(app)
+      .post(`/api/v1/admin/orders/${waiting.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ newDriverId: driverAId });
+    assert.equal(adminDispatch.status, 400, JSON.stringify(adminDispatch.body));
+    assert.equal(adminDispatch.body.error.code, "INVALID_ORDER_STATE");
+
+    await request(app)
+      .post(`/api/v1/shipping-company/orders/${waiting.orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ driverId: driverAId });
+
+    const adminRepair = await request(app)
+      .post(`/api/v1/admin/orders/${waiting.orderId}/reassign-driver`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ newDriverId: driverBId });
+    assert.equal(adminRepair.status, 200, JSON.stringify(adminRepair.body));
+    assert.equal(adminRepair.body.order.driverId, driverBId);
+  });
+
+  await t.test("availability is the company's call, not the driver's", async () => {
+    // The driver no longer has a route to mark himself available.
+    const denied = await request(app)
+      .patch("/api/v1/driver/availability")
+      .set("Authorization", `Bearer ${driverAToken}`)
+      .send({ isAvailable: true });
+    assert.equal(denied.status, 404);
+    assert.equal(denied.body.error.code, "ROUTE_NOT_FOUND");
+
+    const on = await request(app)
+      .patch(`/api/v1/shipping-company/drivers/${driverAId}`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ isAvailable: true });
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    assert.equal(on.body.driver.isAvailable, true);
+
+    const me = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${companyToken}`);
+    assert.equal(me.body.company.availableDriversCount, 1);
+
+    const detail = await request(app)
+      .get(`/api/v1/shipping-company/drivers/${driverAId}`)
+      .set("Authorization", `Bearer ${companyToken}`);
+    assert.equal(detail.body.driver.isAvailable, true);
+
+    // Deactivating and the vehicle type still work alongside it.
+    const both = await request(app)
+      .patch(`/api/v1/shipping-company/drivers/${driverAId}`)
+      .set("Authorization", `Bearer ${companyToken}`)
+      .send({ isAvailable: false, vehicleType: "car" });
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.equal(both.body.driver.isAvailable, false);
+    assert.equal(both.body.driver.vehicleType, "car");
+
+    const meAfter = await request(app)
+      .get("/api/v1/shipping-company/me")
+      .set("Authorization", `Bearer ${companyToken}`);
+    assert.equal(meAfter.body.company.availableDriversCount, 0);
   });
 });

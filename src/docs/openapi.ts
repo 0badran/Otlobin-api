@@ -31,7 +31,6 @@ import {
 import { addCartItemBody, updateCartItemBody } from "../modules/cart/cart.schema.ts";
 import { addressBody, addressPatchBody } from "../modules/customer/customer.schema.ts";
 import {
-  driverAvailabilityBody,
   driverLocationBody,
   failDeliveryBody,
 } from "../modules/driver/driver.schema.ts";
@@ -170,11 +169,8 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, commission & rating stats", true);
 
   // Driver
-  addEndpoint("patch", "/api/v1/driver/availability", "Driver", "Toggle driver availability", true, driverAvailabilityBody);
   addEndpoint("post", "/api/v1/driver/location", "Driver", "Update live driver GPS coordinates", true, driverLocationBody);
-  addEndpoint("get", "/api/v1/driver/orders/available", "Driver", "List ready multi-stop orders", true);
-  addEndpoint("get", "/api/v1/driver/orders/active", "Driver", "List driver active orders", true);
-  addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/accept", "Driver", "Accept order atomically (FOR UPDATE)", true);
+  addEndpoint("get", "/api/v1/driver/orders/active", "Driver", "The orders the company assigned to this driver, with the customer hidden until pickup is complete", true);
   addEndpoint("post", "/api/v1/driver/stops/{stopId}/arrive", "Driver", "Confirm arrival (200m soft geofence) & reveal 4-digit pickup OTP", true, driverLocationBody);
   addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/deliver", "Driver", "Complete COD delivery & settle debt", true);
   addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/fail-delivery", "Driver", "Fail delivery, issue Return OTPs, add debt & 2nd-strike auto-ban", true, failDeliveryBody);
@@ -190,11 +186,12 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/shipping-company/drivers", "Shipping company", "List the company's drivers", true);
   addEndpoint("post", "/api/v1/shipping-company/drivers", "Shipping company", "Add a driver to the company", true);
   addEndpoint("get", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "One driver: full data, delivered and returned counts", true);
-  addEndpoint("patch", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "Update a driver's status or vehicle type", true);
+  addEndpoint("patch", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "Update a driver's active state, availability or vehicle type", true);
   addEndpoint("get", "/api/v1/shipping-company/orders/available", "Shipping company", "Ready orders no company has claimed yet", true);
   addEndpoint("get", "/api/v1/shipping-company/orders", "Shipping company", "The company's own orders", true);
   addEndpoint("get", "/api/v1/shipping-company/orders/{id}", "Shipping company", "Order detail with stops and store contacts", true);
   addEndpoint("post", "/api/v1/shipping-company/orders/{id}/assign-driver", "Shipping company", "Assign one of the company's drivers to a ready order", true);
+  addEndpoint("patch", "/api/v1/shipping-company/orders/{id}/reassign-driver", "Shipping company", "Swap the driver on the company's own order before delivery", true);
   addEndpoint("post", "/api/v1/shipping-company/orders/{id}/confirm-collection", "Shipping company", "Confirm the driver handed over the collected cash", true);
   addEndpoint("get", "/api/v1/shipping-company/stats", "Shipping company", "Sales, returns and commission owed to the app", true);
   addEndpoint("get", "/api/v1/geo/governorates", "Geo", "The 27 Egyptian governorates for the address dropdown", true);

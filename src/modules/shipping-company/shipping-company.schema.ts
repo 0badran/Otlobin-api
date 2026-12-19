@@ -44,16 +44,25 @@ export const createCompanyDriverBody = z.object({
     .default(VEHICLE_TYPES.MOTORCYCLE),
 });
 
+/**
+ * The company runs its own staff: whether a driver is on duty (isAvailable) is its call, not the
+ * driver's, alongside deactivating him and setting his vehicle.
+ */
 export const updateCompanyDriverBody = z
   .object({
     isActive: z.boolean().optional(),
+    isAvailable: z.boolean().optional(),
     vehicleType: z
       .enum([VEHICLE_TYPES.BICYCLE, VEHICLE_TYPES.MOTORCYCLE, VEHICLE_TYPES.CAR])
       .optional(),
   })
-  .refine((data) => data.isActive !== undefined || data.vehicleType !== undefined, {
-    message: "Nothing to update",
-  });
+  .refine(
+    (data) =>
+      data.isActive !== undefined ||
+      data.isAvailable !== undefined ||
+      data.vehicleType !== undefined,
+    { message: "Nothing to update" },
+  );
 
 /** Same shape and rules as the driver's password change. */
 export const companyPasswordBody = z.object({

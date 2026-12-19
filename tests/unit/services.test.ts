@@ -6,7 +6,10 @@ import {
   MANUAL_STORE_OVERRIDES,
 } from "../../src/config/constants.ts";
 import { haversineDistanceMeters } from "../../src/services/geo.service.ts";
-import { buildAvailableOrderAnnouncement } from "../../src/services/notification.service.ts";
+import {
+  buildAvailableOrderAnnouncement,
+  buildDriverAssignmentAnnouncement,
+} from "../../src/services/notification.service.ts";
 import {
   computeCommissionPiasters,
   computeDeliveryFees,
@@ -109,6 +112,37 @@ test("Available-order announcement carries the area, the store pay and the store
     addressSnapshot: null,
   });
   assert.equal(nothing.payload.areaNameAr, "منطقة غير محددة");
+});
+
+test("Driver assignment brief carries every store, its amount and the order totals", () => {
+  const stops = Array.from({ length: 4 }, (_, index) => ({
+    stopId: index + 1,
+    stopCode: `ORD-9-${index + 1}`,
+    storeName: `محل رقم ${index + 1} لبيع المواد الغذائية`,
+    storeAddress: `شارع الجيش، نبروه، الدقهلية، مدخل رقم ${index + 1}`,
+    storePhone: `0100000000${index}`,
+    storePayPiasters: 12345 + index,
+  }));
+  const brief = {
+    parentOrderId: 9,
+    orderNumber: "ORD-9",
+    areaNameAr: "مدينة نبروه",
+    storesCount: stops.length,
+    stops,
+    totalStorePayPiasters: stops.reduce((sum, stop) => sum + stop.storePayPiasters, 0),
+    totalCustomerDuePiasters: 60000,
+  };
+
+  const announcement = buildDriverAssignmentAnnouncement(brief);
+  assert.deepEqual(announcement.payload, brief);
+  assert.equal(announcement.payload.stops.length, 4);
+  assert.equal(announcement.payload.stops[2].storePhone, "01000000002");
+  assert.equal(announcement.payload.stops[2].storePayPiasters, 12347);
+  assert.ok(announcement.body.includes("ORD-9"));
+  assert.ok(announcement.body.includes("4 محل"));
+  assert.ok(announcement.body.includes("493.86"));
+  // The push carries this as a data string, so the worst case (four stores) has to fit.
+  assert.ok(JSON.stringify(announcement.payload).length < 4096);
 });
 
 test("Smart Auto-Proceed vs Auto-Cancel decision logic", () => {

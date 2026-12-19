@@ -15,10 +15,6 @@ export const driverStopIdParam = z.object({
   stopId: z.coerce.number().int().positive(),
 });
 
-export const driverAvailabilityBody = z.object({
-  isAvailable: z.boolean(),
-});
-
 export const driverLocationBody = z.object({
   lat: latSchema,
   lng: lngSchema,

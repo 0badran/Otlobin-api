@@ -15,6 +15,8 @@ import {
   shippingCompanyProfiles,
   users,
 } from "../../db/schema/index.ts";
+import { revokePendingStopPickupOtps } from "../../services/order-lifecycle.service.ts";
+import { notifyDriverAssigned } from "../../services/notification.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import { ageFromBirthDate } from "../../utils/validation.ts";
 import { orderAreaLabel } from "../../utils/order-area.ts";
@@ -322,7 +324,7 @@ export async function createCompanyDriver(
 export async function updateCompanyDriver(
   companyId: number,
   driverId: number,
-  input: { isActive?: boolean; vehicleType?: string },
+  input: { isActive?: boolean; isAvailable?: boolean; vehicleType?: string },
 ) {
   await getCompanyDriverOrThrow(companyId, driverId);
 
@@ -337,14 +339,28 @@ export async function updateCompanyDriver(
         })
         .where(eq(users.id, driverId));
     }
-    if (input.vehicleType !== undefined) {
+    if (input.vehicleType !== undefined || input.isAvailable !== undefined) {
       await tx
         .update(driverProfiles)
-        .set({ vehicleType: input.vehicleType })
+        .set({
+          ...(input.vehicleType !== undefined ? { vehicleType: input.vehicleType } : {}),
+          ...(input.isAvailable !== undefined ? { isAvailable: input.isAvailable } : {}),
+        })
         .where(eq(driverProfiles.userId, driverId));
     }
     const [updated] = await tx.select().from(users).where(eq(users.id, driverId));
-    return { id: updated.id, name: updated.name, phone: updated.phone, isActive: updated.isActive };
+    const [profile] = await tx
+      .select({ isAvailable: driverProfiles.isAvailable, vehicleType: driverProfiles.vehicleType })
+      .from(driverProfiles)
+      .where(eq(driverProfiles.userId, driverId));
+    return {
+      id: updated.id,
+      name: updated.name,
+      phone: updated.phone,
+      isActive: updated.isActive,
+      isAvailable: profile?.isAvailable ?? false,
+      vehicleType: profile?.vehicleType ?? null,
+    };
   });
 }
 
@@ -522,6 +538,94 @@ export async function assignDriverToOrder(
     };
   });
 
+  return result;
+}
+
+/**
+ * Swaps the driver on one of the company's own orders. Allowed while the order is driver_assigned
+ * or in_pickup: once it is out_for_delivery the goods are in the current driver's hands and only the
+ * admin can step in. Pending pickup OTPs are revoked, because the codes the old driver was shown
+ * must not work for the new one, and the new driver gets the same full brief push as an assignment.
+ */
+export async function reassignCompanyOrderDriver(
+  companyId: number,
+  actorUserId: number,
+  orderId: number,
+  driverId: number,
+) {
+  const result = await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, orderId))
+      .for("update");
+    if (!order) {
+      throw notFound("Order not found");
+    }
+
+    const companyDriverIds = await listCompanyDriverIds(companyId);
+    if (order.driverId === null || !companyDriverIds.includes(order.driverId)) {
+      throw notFound("Order not found for this company");
+    }
+    if (
+      order.status !== PARENT_ORDER_STATUSES.DRIVER_ASSIGNED &&
+      order.status !== PARENT_ORDER_STATUSES.IN_PICKUP
+    ) {
+      throw badRequest(
+        "Driver cannot be reassigned in this order stage",
+        "INVALID_ORDER_STATE",
+      );
+    }
+    if (order.driverId === driverId) {
+      throw badRequest("This driver already has the order", "DRIVER_ALREADY_ASSIGNED");
+    }
+
+    const [driver] = await tx
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.id, driverId),
+          eq(users.role, USER_ROLES.DRIVER),
+          eq(users.shippingCompanyId, companyId),
+        ),
+      );
+    if (!driver) {
+      throw notFound("Driver not found for this company");
+    }
+    if (!driver.isActive) {
+      throw badRequest("Driver is deactivated", "DRIVER_INACTIVE");
+    }
+
+    const stops = await tx
+      .select({ id: orderStops.id })
+      .from(orderStops)
+      .where(eq(orderStops.parentOrderId, orderId));
+    await revokePendingStopPickupOtps(
+      tx,
+      stops.map((stop) => stop.id),
+      { onlyUnverified: true },
+    );
+
+    const [updated] = await tx
+      .update(parentOrders)
+      .set({ driverId, updatedAt: new Date() })
+      .where(eq(parentOrders.id, orderId))
+      .returning();
+
+    await tx.insert(orderStatusHistory).values({
+      parentOrderId: orderId,
+      actorUserId,
+      actorRole: USER_ROLES.SHIPPING_COMPANY,
+      fromStatus: order.status,
+      toStatus: order.status,
+      note: `Reassigned from driver ${order.driverId} to ${driver.name}`,
+    });
+
+    return { order: updated, previousDriverId: order.driverId, driverName: driver.name };
+  });
+
+  await notifyDriverAssigned(orderId, driverId);
   return result;
 }
 
