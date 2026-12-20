@@ -1,12 +1,9 @@
 import { rateLimit } from "express-rate-limit";
-import { env } from "../config/env.ts";
-
-const isTest = env.NODE_ENV === "test";
 
 function createRateLimiter(windowMs: number, prodLimit: number, message: string) {
   return rateLimit({
     windowMs,
-    limit: isTest ? 1000 : prodLimit,
+    limit: prodLimit,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: {

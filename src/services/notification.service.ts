@@ -20,7 +20,7 @@ import { orderAreaLabel } from "../utils/order-area.ts";
 import type { AddressSnapshot } from "../db/schema/orders.ts";
 
 export const logger = pino({
-  level: env.NODE_ENV === "test" ? "silent" : "info",
+  level: "info",
 });
 
 let firebaseInitialized = false;
@@ -50,49 +50,11 @@ export interface PushNotificationInput {
   highPrioritySound?: boolean;
 }
 
-const testOtpStore = new Map<string, string>();
-
-export interface CapturedNotification {
-  channel: "user" | "store" | "admins";
-  targetId: number | null;
-  event: string;
-  payload: Record<string, unknown>;
-  title: string | null;
-  body: string | null;
-}
-
-const testNotificationLog: CapturedNotification[] = [];
-
-function captureNotification(entry: CapturedNotification): void {
-  if (env.NODE_ENV === "test") {
-    testNotificationLog.push(entry);
-  }
-}
-
-/**
- * The notifications a test can see. Same idea as getTestOtpForPhone: the real push and socket paths
- * have no receiver in a test run, so the event itself is recorded instead.
- */
-export function getTestNotifications(): CapturedNotification[] {
-  return env.NODE_ENV === "test" ? [...testNotificationLog] : [];
-}
-
-export function clearTestNotifications(): void {
-  testNotificationLog.length = 0;
-}
-
 /**
  * Sends SMS/WhatsApp OTP via local console adapter in development (swap with provider in production).
  */
 export async function sendLoginOtp(phone: string, code: string): Promise<void> {
-  if (env.NODE_ENV === "test") {
-    testOtpStore.set(phone, code);
-  }
   logger.info({ phone, code, brand: BRAND_NAME }, "[OTP Adapter] Customer login OTP issued");
-}
-
-export function getTestOtpForPhone(phone: string): string | undefined {
-  return env.NODE_ENV === "test" ? testOtpStore.get(phone) : undefined;
 }
 
 /**
@@ -167,14 +129,6 @@ export async function emitAndPushToUser(
   push?: { title: string; body: string; highPrioritySound?: boolean },
 ): Promise<void> {
   const io = getSocketIO();
-  captureNotification({
-    channel: "user",
-    targetId: userId,
-    event,
-    payload,
-    title: push?.title ?? null,
-    body: push?.body ?? null,
-  });
   if (io) {
     io.to(`user:${userId}`).emit(event, payload);
   }
@@ -199,14 +153,6 @@ export async function emitAndPushToStore(
   push?: { title: string; body: string; highPrioritySound?: boolean },
 ): Promise<void> {
   const io = getSocketIO();
-  captureNotification({
-    channel: "store",
-    targetId: storeId,
-    event,
-    payload,
-    title: push?.title ?? null,
-    body: push?.body ?? null,
-  });
   if (io) {
     io.to(`store:${storeId}`).emit(event, payload);
   }
@@ -232,14 +178,6 @@ export async function emitAndPushToAdmins(
   push?: { title: string; body: string },
 ): Promise<void> {
   const io = getSocketIO();
-  captureNotification({
-    channel: "admins",
-    targetId: null,
-    event,
-    payload,
-    title: push?.title ?? null,
-    body: push?.body ?? null,
-  });
   if (io) {
     io.to("admin:alerts").emit(event, payload);
   }

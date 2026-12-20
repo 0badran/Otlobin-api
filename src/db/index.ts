@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { env } from "../config/env.ts";
 import * as schema from "./schema/index.ts";
 
-const url = env.NODE_ENV === "test" ? env.DATABASE_URL_TEST : env.DATABASE_URL;
+const url = env.DATABASE_URL;
 
 export const pool = new Pool({
   connectionString: url,
