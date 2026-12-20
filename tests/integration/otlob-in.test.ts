@@ -10,6 +10,7 @@ import {
   LEDGER_ENTRY_TYPES,
   PARENT_ORDER_STATUSES,
   STOP_STATUSES,
+  USER_ROLES,
 } from "../../src/config/constants.ts";
 import { backfillLegacyReturnLedger } from "../../src/db/backfill-return-ledger.ts";
 import { db, pool } from "../../src/db/index.ts";
@@ -30,6 +31,7 @@ import {
   productVariants,
   storeCategories,
   stores,
+  storeUsers,
   shippingCompanyCommissionClaims,
   users,
 } from "../../src/db/schema/index.ts";
@@ -45,6 +47,7 @@ import {
   getTestOtpForPhone,
 } from "../../src/services/notification.service.ts";
 import { hashOtp } from "../../src/services/otp.service.ts";
+import { userCanAccessOrder } from "../../src/realtime/socket.ts";
 
 const app = createApp();
 
@@ -5087,5 +5090,204 @@ test("Catalogue lifecycle: restore, cart reasons, drafts, review, merge and barc
     assert.equal(detail.status, 200, JSON.stringify(detail.body));
     const stop = detail.body.stops.find((row: { id: number }) => row.id === stopId);
     assert.equal(stop.subtotalPiasters, 5000, "the bill the customer sees does not move");
+  });
+});
+
+test("Customer order tracking: display status, timeline, driver name only and last position", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}13`.slice(0, 11), "عميل التتبع");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  await request(app).delete("/api/v1/cart").set("Authorization", `Bearer ${cust.accessToken}`);
+  const addRes = await request(app)
+    .post("/api/v1/cart/items")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+  assert.equal(addRes.status, 200, JSON.stringify(addRes.body));
+
+  const co = await request(app)
+    .post("/api/v1/orders/checkout")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+  const stopId = co.body.stops[0].id as number;
+
+  const trackingUrl = `/api/v1/orders/${orderId}/tracking`;
+
+  await t.test("1. An order still waiting for its stores has an empty timeline", async () => {
+    const res = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(Object.keys(res.body.order).sort(), [
+      "displayStatus",
+      "estimatedDeliveryAt",
+      "id",
+      "orderNumber",
+    ]);
+    assert.equal(res.body.order.id, orderId);
+    assert.equal(res.body.order.displayStatus, "awaiting_stores");
+    assert.ok(res.body.order.estimatedDeliveryAt, "the stored estimate is returned");
+    assert.deepEqual(res.body.timeline, []);
+    assert.equal(res.body.driver, null);
+  });
+
+  await t.test("2. Another customer, a store and a driver get nothing", async () => {
+    const other = await loginCustomer(`015${suffix}13`.slice(0, 11), "عميل تاني");
+    const asOther = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${other.accessToken}`);
+    assert.equal(asOther.status, 404);
+
+    const asStore = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(asStore.status, 403);
+
+    const asDriver = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(asDriver.status, 403);
+  });
+
+  await t.test("3. The timeline starts at the status after the stores answered", async () => {
+    const accept = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    assert.equal(accept.status, 200, JSON.stringify(accept.body));
+
+    const res = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.order.displayStatus, "preparing_order");
+    assert.deepEqual(
+      res.body.timeline.map((row: { displayStatus: string }) => row.displayStatus),
+      ["preparing_order"],
+    );
+    assert.deepEqual(Object.keys(res.body.timeline[0]).sort(), ["at", "displayStatus"]);
+  });
+
+  await t.test("4. The driver is a name, with his last reported position", async () => {
+    const assign = await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    assert.equal(assign.status, 200, JSON.stringify(assign.body));
+
+    const located = await request(app)
+      .post("/api/v1/driver/location")
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.1902, lng: 31.3007 });
+    assert.equal(located.status, 200, JSON.stringify(located.body));
+
+    const res = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    assert.deepEqual(Object.keys(res.body.driver).sort(), ["lastPosition", "name"]);
+    assert.equal(res.body.driver.name, "سائق أول");
+    assert.equal(res.body.driver.lastPosition.lat, 31.1902);
+    assert.equal(res.body.driver.lastPosition.lng, 31.3007);
+    assert.ok(res.body.driver.lastPosition.updatedAt, "the position carries its own timestamp");
+
+    // The driver taking the order is still "preparing_order" to the customer: one entry, not two.
+    assert.deepEqual(
+      res.body.timeline.map((row: { displayStatus: string }) => row.displayStatus),
+      ["preparing_order"],
+    );
+  });
+
+  await t.test("5. Delivery closes the timeline in order, with no awaiting_stores entry", async () => {
+    const arrive = await request(app)
+      .post(`/api/v1/driver/stops/${stopId}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    assert.equal(arrive.status, 200, JSON.stringify(arrive.body));
+
+    const pickup = await request(app)
+      .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arrive.body.pickupCode });
+    assert.equal(pickup.status, 200, JSON.stringify(pickup.body));
+
+    const deliver = await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/deliver`)
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(deliver.status, 200, JSON.stringify(deliver.body));
+
+    const res = await request(app)
+      .get(trackingUrl)
+      .set("Authorization", `Bearer ${cust.accessToken}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.order.displayStatus, "delivered");
+    assert.deepEqual(
+      res.body.timeline.map((row: { displayStatus: string }) => row.displayStatus),
+      ["preparing_order", "out_for_delivery", "delivered"],
+    );
+    const timeline = res.body.timeline as Array<{ displayStatus: string; at: string }>;
+    for (const row of timeline) {
+      assert.deepEqual(Object.keys(row).sort(), ["at", "displayStatus"]);
+      assert.ok(row.at, "every entry carries its timestamp");
+      assert.notEqual(row.displayStatus, "awaiting_stores");
+    }
+    const stamps = timeline.map((row) => new Date(row.at).getTime());
+    assert.deepEqual(stamps, [...stamps].sort((a, b) => a - b), "oldest first");
+  });
+
+  await t.test("6. The order room opens only to the people the order belongs to", async () => {
+    const [storeMember] = await db
+      .select({ userId: storeUsers.userId })
+      .from(storeUsers)
+      .where(eq(storeUsers.storeId, bakeryStoreId))
+      .limit(1);
+    const [otherStoreMember] = await db
+      .select({ userId: storeUsers.userId })
+      .from(storeUsers)
+      .where(eq(storeUsers.storeId, supermarketStoreId))
+      .limit(1);
+    const [adminUser] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.role, USER_ROLES.ADMIN))
+      .limit(1);
+    const [otherCompany] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.companyName, "Fixture Rival"))
+      .limit(1);
+
+    const other = await loginCustomer(`015${suffix}14`.slice(0, 11), "عميل تالت");
+
+    assert.equal(await userCanAccessOrder(cust.user.id, USER_ROLES.CUSTOMER, orderId), true);
+    assert.equal(await userCanAccessOrder(other.user.id, USER_ROLES.CUSTOMER, orderId), false);
+    assert.equal(await userCanAccessOrder(driver1Id, USER_ROLES.DRIVER, orderId), true);
+    assert.equal(await userCanAccessOrder(driver3Id, USER_ROLES.DRIVER, orderId), false);
+    assert.equal(await userCanAccessOrder(storeMember.userId, USER_ROLES.STORE_USER, orderId), true);
+    assert.equal(
+      await userCanAccessOrder(otherStoreMember.userId, USER_ROLES.STORE_USER, orderId),
+      false,
+    );
+    assert.equal(await userCanAccessOrder(fixtureCompanyId, USER_ROLES.SHIPPING_COMPANY, orderId), true);
+    assert.equal(
+      await userCanAccessOrder(otherCompany.id, USER_ROLES.SHIPPING_COMPANY, orderId),
+      false,
+    );
+    assert.equal(await userCanAccessOrder(adminUser.id, USER_ROLES.ADMIN, orderId), true);
+    assert.equal(await userCanAccessOrder(cust.user.id, USER_ROLES.CUSTOMER, 99999999), false);
   });
 });

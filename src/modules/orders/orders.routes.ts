@@ -10,6 +10,7 @@ import {
   checkoutCustomerOrder,
   getCustomerOrderDetail,
 } from "./checkout.service.ts";
+import { getCustomerOrderTracking } from "./order-tracking.service.ts";
 import { checkoutBody, orderIdParam } from "./orders.schema.ts";
 
 export const ordersCoreRouter = Router();
@@ -38,6 +39,11 @@ ordersCoreRouter.get("/", async (req, res) => {
 
 ordersCoreRouter.get("/:id", validate({ params: orderIdParam }), async (req, res) => {
   const result = await getCustomerOrderDetail(req.user!.id, Number(req.params.id));
+  res.json(result);
+});
+
+ordersCoreRouter.get("/:id/tracking", validate({ params: orderIdParam }), async (req, res) => {
+  const result = await getCustomerOrderTracking(req.user!.id, Number(req.params.id));
   res.json(result);
 });
 

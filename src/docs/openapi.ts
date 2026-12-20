@@ -136,6 +136,7 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/orders/checkout", "Orders", "Place COD multi-stop order and notify stores", true, checkoutBody);
   addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders", true);
   addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get order details & focused 3-option prompt", true);
+  addEndpoint("get", "/api/v1/orders/{id}/tracking", "Orders", "Track an order: display status, status timeline, driver name and the driver's last known position", true);
   addEndpoint("post", "/api/v1/orders/{id}/substitutions/{substitutionId}", "Orders", "Answer one item a store could not supply: take the substitute or take the refund", true, substitutionDecisionBody);
   addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/cancel", "Orders", "Cancel one store's part of the order before it hands the goods to the driver", true);
   addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
