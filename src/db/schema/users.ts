@@ -41,7 +41,7 @@ export const users = pgTable(
     companyName: varchar("company_name", { length: 160 }),
     shippingCompanyId: integer("shipping_company_id").references(
       (): AnyPgColumn => users.id,
-      { onDelete: "set null" },
+      { onDelete: "restrict" },
     ),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -50,6 +50,14 @@ export const users = pgTable(
     check(
       "users_company_name_required",
       sql`${table.role} <> 'shipping_company' OR ${table.companyName} IS NOT NULL`,
+    ),
+    /**
+     * A driver always works for one shipping company. Other roles have no company, so the column
+     * stays nullable and only drivers are held to it.
+     */
+    check(
+      "users_driver_requires_company",
+      sql`${table.role} <> 'driver' OR ${table.shippingCompanyId} IS NOT NULL`,
     ),
   ],
 );
