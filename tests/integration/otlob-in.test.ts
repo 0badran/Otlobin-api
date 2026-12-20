@@ -5865,3 +5865,103 @@ test("Customer profile: name, a phone change in two steps, and closing the accou
     assert.equal(row.phone, newPhone, "and it still carries the number the orders were made under");
   });
 });
+
+test("Order list: cursor paging and a status filter in the customer's own words", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}91`.slice(0, 11), "عميل القائمة");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set(auth)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  const placeOrder = async () => {
+    await request(app).delete("/api/v1/cart").set(auth);
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(co.status, 201, JSON.stringify(co.body));
+    return co.body.order.id as number;
+  };
+
+  const first = await placeOrder();
+  const second = await placeOrder();
+  const third = await placeOrder();
+
+  await request(app)
+    .post(`/api/v1/orders/${second}/cancel`)
+    .set(auth)
+    .send({ reason: "غيّرت رأيي" });
+
+  await t.test("1. the first page is newest first and says where the next one starts", async () => {
+    const res = await request(app).get("/api/v1/orders?limit=2").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(
+      res.body.orders.map((o: { id: number }) => o.id),
+      [third, second],
+    );
+    assert.equal(res.body.nextCursor, second);
+    for (const order of res.body.orders as Array<Record<string, unknown>>) {
+      assert.ok(order.displayStatus);
+      assert.equal("status" in order, false, "the raw parent status stays internal");
+    }
+  });
+
+  await t.test("2. the cursor returns the rest and then stops", async () => {
+    const page2 = await request(app).get(`/api/v1/orders?limit=2&cursor=${second}`).set(auth);
+    assert.equal(page2.status, 200, JSON.stringify(page2.body));
+    assert.deepEqual(
+      page2.body.orders.map((o: { id: number }) => o.id),
+      [first],
+    );
+    assert.equal(page2.body.nextCursor, null);
+
+    const past = await request(app).get(`/api/v1/orders?limit=2&cursor=${first}`).set(auth);
+    assert.deepEqual(past.body.orders, []);
+    assert.equal(past.body.nextCursor, null);
+  });
+
+  await t.test("3. the filter speaks the customer's statuses", async () => {
+    const cancelled = await request(app).get("/api/v1/orders?status=cancelled").set(auth);
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.deepEqual(
+      cancelled.body.orders.map((o: { id: number }) => o.id),
+      [second],
+    );
+
+    const waiting = await request(app).get("/api/v1/orders?status=awaiting_stores").set(auth);
+    assert.equal(waiting.status, 200, JSON.stringify(waiting.body));
+    assert.deepEqual(
+      waiting.body.orders
+        .map((o: { id: number }) => o.id)
+        .sort((a: number, b: number) => a - b),
+      [first, third],
+    );
+
+    const delivered = await request(app).get("/api/v1/orders?status=delivered").set(auth);
+    assert.deepEqual(delivered.body.orders, []);
+  });
+
+  await t.test("4. an internal or unknown status is refused, and the page size is bounded", async () => {
+    const internal = await request(app).get("/api/v1/orders?status=in_pickup").set(auth);
+    assert.equal(internal.status, 400);
+
+    const tooBig = await request(app).get("/api/v1/orders?limit=500").set(auth);
+    assert.equal(tooBig.status, 400);
+
+    const badCursor = await request(app).get("/api/v1/orders?cursor=abc").set(auth);
+    assert.equal(badCursor.status, 400);
+  });
+});

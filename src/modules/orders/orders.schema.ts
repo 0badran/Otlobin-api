@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { ORDER_ISSUE_TYPES, SUBSTITUTION_PREFERENCES } from "../../config/constants.ts";
+import {
+  CUSTOMER_DISPLAY_STATUSES,
+  ORDER_ISSUE_TYPES,
+  SUBSTITUTION_PREFERENCES,
+} from "../../config/constants.ts";
 import { idParamSchema } from "../../utils/validation.ts";
 
 export const checkoutBody = z.object({
@@ -27,6 +31,28 @@ export const substitutionDecisionBody = z.object({
 });
 
 export const orderIdParam = idParamSchema();
+
+export const listOrdersQuery = z.object({
+  /** The id of the last order on the previous page. */
+  cursor: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  /**
+   * The status the customer sees, not the internal one: asking for preparing_order must return the
+   * orders that are ready for a driver, assigned, or being picked up.
+   */
+  status: z
+    .enum([
+      CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES,
+      CUSTOMER_DISPLAY_STATUSES.ACTION_REQUIRED,
+      CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER,
+      CUSTOMER_DISPLAY_STATUSES.OUT_FOR_DELIVERY,
+      CUSTOMER_DISPLAY_STATUSES.DELIVERED,
+      CUSTOMER_DISPLAY_STATUSES.RETURNING,
+      CUSTOMER_DISPLAY_STATUSES.RETURNED,
+      CUSTOMER_DISPLAY_STATUSES.CANCELLED,
+    ])
+    .optional(),
+});
 
 export const orderStopParams = z.object({
   id: z.coerce.number().int().positive(),

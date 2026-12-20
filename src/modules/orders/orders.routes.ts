@@ -1,17 +1,18 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../../db/index.ts";
 import { parentOrders } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { customerOrderView } from "../../services/customer-view.service.ts";
+import { getParentStatusesForDisplay } from "../../services/order-lifecycle.service.ts";
 import {
   cancelCustomerOrder,
   checkoutCustomerOrder,
   getCustomerOrderDetail,
 } from "./checkout.service.ts";
 import { getCustomerOrderTracking } from "./order-tracking.service.ts";
-import { checkoutBody, orderIdParam } from "./orders.schema.ts";
+import { checkoutBody, listOrdersQuery, orderIdParam } from "./orders.schema.ts";
 
 export const ordersCoreRouter = Router();
 
@@ -21,15 +22,31 @@ ordersCoreRouter.post("/checkout", validate({ body: checkoutBody }), async (req,
   res.status(201).json(result);
 });
 
-ordersCoreRouter.get("/", async (req, res) => {
+ordersCoreRouter.get("/", validate({ query: listOrdersQuery }), async (req, res) => {
+  const { cursor, limit, status } = req.validatedQuery as z.infer<typeof listOrdersQuery>;
+
+  const conditions = [eq(parentOrders.customerId, req.user!.id)];
+  if (status !== undefined) {
+    conditions.push(inArray(parentOrders.status, getParentStatusesForDisplay(status)));
+  }
+  if (cursor !== undefined) {
+    // Paged by id, which is written in the order the orders were placed, so a new order arriving
+    // while the customer is scrolling cannot shift the next page.
+    conditions.push(lt(parentOrders.id, cursor));
+  }
+
   const rows = await db
     .select()
     .from(parentOrders)
-    .where(eq(parentOrders.customerId, req.user!.id))
-    .orderBy(desc(parentOrders.createdAt))
-    .limit(30);
+    .where(and(...conditions))
+    .orderBy(desc(parentOrders.id))
+    .limit(limit + 1);
 
-  res.json({ orders: rows.map((order) => customerOrderView(order)) });
+  const page = rows.slice(0, limit);
+  res.json({
+    orders: page.map((order) => customerOrderView(order)),
+    nextCursor: rows.length > limit ? (page[page.length - 1]?.id ?? null) : null,
+  });
 });
 
 ordersCoreRouter.get("/:id", validate({ params: orderIdParam }), async (req, res) => {

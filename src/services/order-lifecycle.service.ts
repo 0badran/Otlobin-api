@@ -114,6 +114,37 @@ export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus 
   }
 }
 
+/**
+ * The internal statuses a customer-facing status stands for, so a filter can be written in the words
+ * the customer sees. Several delivery-side states are one customer state; asking for it must return
+ * all of them, or the list would show fewer orders than the screen counts.
+ */
+export function getParentStatusesForDisplay(display: CustomerDisplayStatus): ParentOrderStatus[] {
+  switch (display) {
+    case CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES:
+      return [PARENT_ORDER_STATUSES.AWAITING_STORES];
+    case CUSTOMER_DISPLAY_STATUSES.ACTION_REQUIRED:
+      return [PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION];
+    case CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER:
+      return [
+        PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
+        PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+        PARENT_ORDER_STATUSES.IN_PICKUP,
+      ];
+    case CUSTOMER_DISPLAY_STATUSES.OUT_FOR_DELIVERY:
+      return [PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY];
+    case CUSTOMER_DISPLAY_STATUSES.DELIVERED:
+      return [PARENT_ORDER_STATUSES.DELIVERED];
+    case CUSTOMER_DISPLAY_STATUSES.RETURNING:
+      return [PARENT_ORDER_STATUSES.RETURNING];
+    case CUSTOMER_DISPLAY_STATUSES.RETURNED:
+      return [PARENT_ORDER_STATUSES.RETURNED];
+    case CUSTOMER_DISPLAY_STATUSES.CANCELLED:
+    default:
+      return [PARENT_ORDER_STATUSES.CANCELLED];
+  }
+}
+
 export interface SyncOrderOptions {
   actorUserId?: number;
   actorRole?: string;
