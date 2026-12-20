@@ -41,6 +41,22 @@ export const settingsPatchBody = z.object({
   autoBanFailedCodThreshold: z.number().int().min(1).max(10).optional(),
   showDeliveryFeeBeforeCart: z.boolean().optional(),
   archivedProductRetentionDays: z.number().int().min(1).max(365).optional(),
+  supportPhone: z.string().trim().max(20).nullable().optional(),
+  supportWhatsapp: z.string().trim().max(20).nullable().optional(),
+  supportEmail: z
+    .string()
+    .trim()
+    .regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, "Enter a valid email address")
+    .max(160)
+    .nullable()
+    .optional(),
+  termsUrl: z
+    .string()
+    .trim()
+    .regex(/^https?:\/\//, "The link must start with http:// or https://")
+    .max(500)
+    .nullable()
+    .optional(),
 });
 
 export const categoryBody = z.object({

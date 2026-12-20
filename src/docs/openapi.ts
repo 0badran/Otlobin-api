@@ -126,6 +126,7 @@ export function buildOpenApiSpec() {
   addEndpoint("patch", "/api/v1/customer/addresses/{id}", "Customer", "Update customer address", true, addressPatchBody);
   addEndpoint("delete", "/api/v1/customer/addresses/{id}", "Customer", "Delete customer address", true);
   addEndpoint("get", "/api/v1/customer/categories", "Customer", "List active dynamic categories", false);
+  addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link and the minimum order, readable without signing in", false);
   addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
   addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products across stores", false);

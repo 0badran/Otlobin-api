@@ -155,6 +155,13 @@
       "when": 1797778725402,
       "tag": "0021_broken_gauntlet",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797779607868,
+      "tag": "0022_closed_vance_astro",
+      "breakpoints": true
     }
   ]
 }

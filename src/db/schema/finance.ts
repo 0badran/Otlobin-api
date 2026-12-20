@@ -38,6 +38,14 @@ export const platformSettings = pgTable("platform_settings", {
   showDeliveryFeeBeforeCart: boolean("show_delivery_fee_before_cart").notNull().default(false),
   /** Days an archived store product is kept before the purge removes it for good. */
   archivedProductRetentionDays: integer("archived_product_retention_days").notNull().default(30),
+  /**
+   * What the customer app shows on its support screen. Public by design, and null until the platform
+   * fills one in; nothing else in this row is public.
+   */
+  supportPhone: varchar("support_phone", { length: 20 }),
+  supportWhatsapp: varchar("support_whatsapp", { length: 20 }),
+  supportEmail: varchar("support_email", { length: 160 }),
+  termsUrl: text("terms_url"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

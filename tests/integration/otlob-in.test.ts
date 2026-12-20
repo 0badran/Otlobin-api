@@ -28,6 +28,7 @@ import {
   orderStatusHistory,
   orderStops,
   parentOrders,
+  platformSettings,
   products,
   productImages,
   productVariants,
@@ -6769,5 +6770,81 @@ test("Reorder: a past order goes back into the cart", async (t) => {
       .post(`/api/v1/orders/${orderId}/reorder`)
       .set("Authorization", `Bearer ${other.accessToken}`);
     assert.equal(res.status, 404, JSON.stringify(res.body));
+  });
+});
+
+test("Public app settings: support contacts and the minimum order, with nothing internal", async (t) => {
+  const publicFields = [
+    "minOrderAmountPiasters",
+    "minOrderEnabled",
+    "supportEmail",
+    "supportPhone",
+    "supportWhatsapp",
+    "termsUrl",
+  ];
+
+  await t.test("1. it answers with no token, and only the public fields", async () => {
+    const res = await request(app).get("/api/v1/customer/app-settings");
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(Object.keys(res.body).sort(), publicFields);
+    assertNoInternalFields(res.body, "the app settings");
+
+    for (const field of [
+      "fallbackCommissionBps",
+      "extraStoreFeePiasters",
+      "maxStoresPerOrder",
+      "storeSlaMinutes",
+      "substitutionDecisionMinutes",
+      "geofenceSoftMeters",
+      "geofenceHardMeters",
+      "autoBanFailedCodThreshold",
+      "driverPickupNudgeMinutes",
+      "storeReplacementAttempts",
+      "archivedProductRetentionDays",
+      "showDeliveryFeeBeforeCart",
+      "maxOrderEnabled",
+      "maxOrderAmountPiasters",
+    ]) {
+      assert.equal(field in res.body, false, `${field} must not be public`);
+    }
+  });
+
+  await t.test("2. the admin sets the contacts and the app reads them back", async () => {
+    const patched = await request(app)
+      .patch("/api/v1/admin/settings")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        supportPhone: "01000000009",
+        supportWhatsapp: "01000000010",
+        supportEmail: "help@otlobin.test",
+        termsUrl: "https://otlobin.test/terms",
+      });
+    assert.equal(patched.status, 200, JSON.stringify(patched.body));
+
+    const res = await request(app).get("/api/v1/customer/app-settings");
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.supportPhone, "01000000009");
+    assert.equal(res.body.supportWhatsapp, "01000000010");
+    assert.equal(res.body.supportEmail, "help@otlobin.test");
+    assert.equal(res.body.termsUrl, "https://otlobin.test/terms");
+
+    // The minimum order is the platform's real setting, read and not copied.
+    const [row] = await db.select().from(platformSettings).where(eq(platformSettings.id, 1));
+    assert.equal(res.body.minOrderEnabled, row.minOrderEnabled);
+    assert.equal(res.body.minOrderAmountPiasters, row.minOrderAmountPiasters);
+  });
+
+  await t.test("3. a bad email or a link that is not a link is refused", async () => {
+    const badEmail = await request(app)
+      .patch("/api/v1/admin/settings")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ supportEmail: "not-an-email" });
+    assert.equal(badEmail.status, 400, JSON.stringify(badEmail.body));
+
+    const badUrl = await request(app)
+      .patch("/api/v1/admin/settings")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ termsUrl: "otlobin.test/terms" });
+    assert.equal(badUrl.status, 400, JSON.stringify(badUrl.body));
   });
 });
