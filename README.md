@@ -72,7 +72,7 @@ Defined and validated in `src/config/env.ts` (see `.env.example`):
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `PORT` | No | `4000` | HTTP server port |
-| `NODE_ENV` | No | `development` | `development`, `test`, or `production` |
+| `NODE_ENV` | No | `development` | `development` or `production` |
 | `DATABASE_URL` | Yes | — | PostgreSQL connection string |
 | `JWT_ACCESS_SECRET` | Yes | — | Access token signing secret (min 32 chars) |
 | `JWT_REFRESH_SECRET` | Yes | — | Refresh token signing secret (min 32 chars) |
