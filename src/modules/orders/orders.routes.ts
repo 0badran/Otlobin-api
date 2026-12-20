@@ -9,6 +9,7 @@ import { getParentStatusesForDisplay } from "../../services/order-lifecycle.serv
 import {
   cancelCustomerOrder,
   checkoutCustomerOrder,
+  confirmCustomerReceipt,
   getCustomerOrderDetail,
 } from "./checkout.service.ts";
 import { getCustomerOrderTracking } from "./order-tracking.service.ts";
@@ -66,6 +67,15 @@ ordersCoreRouter.get("/:id/tracking", validate({ params: orderIdParam }), async 
   const result = await getCustomerOrderTracking(req.user!.id, Number(req.params.id));
   res.json(result);
 });
+
+ordersCoreRouter.post(
+  "/:id/confirm-receipt",
+  validate({ params: orderIdParam }),
+  async (req, res) => {
+    const order = await confirmCustomerReceipt(req.user!.id, Number(req.params.id));
+    res.json({ order: customerOrderView(order) });
+  },
+);
 
 ordersCoreRouter.post("/:id/cancel", validate({ params: orderIdParam }), async (req, res) => {
   const reason =

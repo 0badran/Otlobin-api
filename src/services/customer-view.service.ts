@@ -35,6 +35,7 @@ export function customerOrderView(order: ParentOrderRow) {
     totalCustomerDuePiasters: order.totalCustomerDuePiasters,
     estimatedDeliveryAt: order.estimatedDeliveryAt,
     deliveredAt: order.deliveredAt,
+    customerConfirmedAt: order.customerConfirmedAt,
     cancelledAt: order.cancelledAt,
     cancelReason: order.cancelReason,
     deliveryZoneId: order.deliveryZoneId,

@@ -578,6 +578,40 @@ export async function cancelCustomerOrderStop(customerId: number, orderId: numbe
   };
 }
 
+/**
+ * The customer saying the order reached him. It writes one stamp and nothing else: the commission and
+ * the store payouts were settled at delivery, so no balance moves here, and nothing else in the code
+ * reads this stamp. The delivery the driver records stays the authoritative one, so confirming is
+ * optional and is no condition for rating or for any later step.
+ *
+ * A repeat answers the same order with the stamp it already carries, so a retry changes nothing. Only
+ * a delivered order can be confirmed; anything else says which state it is in.
+ */
+export async function confirmCustomerReceipt(customerId: number, orderId: number) {
+  return db.transaction(async (tx) => {
+    const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
+
+    if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
+      throw badRequest(
+        "Only a delivered order can be confirmed as received",
+        "ORDER_NOT_DELIVERED",
+      );
+    }
+
+    if (order.customerConfirmedAt !== null) {
+      return order;
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(parentOrders)
+      .set({ customerConfirmedAt: now, updatedAt: now })
+      .where(eq(parentOrders.id, orderId))
+      .returning();
+    return updated;
+  });
+}
+
 export async function cancelCustomerOrder(customerId: number, orderId: number, reason: string) {
   const result = await db.transaction(async (tx) => {
     const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });

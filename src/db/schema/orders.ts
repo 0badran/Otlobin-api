@@ -91,6 +91,12 @@ export const parentOrders = pgTable("parent_orders", {
   estimatedDeliveryAt: timestamp("estimated_delivery_at", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   /**
+   * When the customer said the order reached him. The delivery the driver records is the authoritative
+   * one, so this stamp is optional and gates nothing: an order is delivered whether or not it was
+   * confirmed. It moves no money either, since the commission was recorded at delivery.
+   */
+  customerConfirmedAt: timestamp("customer_confirmed_at", { withTimezone: true }),
+  /**
    * The company's own record that it received this order's money. It is not a gate: the commission
    * is outstanding from the moment the order is delivered, whether or not this was set.
    */

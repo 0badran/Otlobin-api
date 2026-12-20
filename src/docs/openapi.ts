@@ -129,6 +129,8 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
   addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products across stores", false);
+  addEndpoint("get", "/api/v1/customer/products/{id}", "Customer", "One product: images, variants at their final prices, availability and its store", false);
+  addEndpoint("get", "/api/v1/customer/stores/{id}", "Customer", "One store: phone, address, the week's working hours, open state and delivery estimate", false);
   addEndpoint("get", "/api/v1/customer/issues", "Customer", "Every complaint this customer raised, newest first, with the admin's answer", true);
   addEndpoint("get", "/api/v1/customer/me", "Customer", "The customer's own profile, with his order count and outstanding debt", true);
   addEndpoint("patch", "/api/v1/customer/me", "Customer", "Change the customer's name", true);
@@ -151,6 +153,7 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/orders/{id}/substitutions/{substitutionId}", "Orders", "Answer one item a store could not supply: take the substitute or take the refund", true, substitutionDecisionBody);
   addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/cancel", "Orders", "Cancel one store's part of the order before it hands the goods to the driver", true);
   addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
+  addEndpoint("post", "/api/v1/orders/{id}/confirm-receipt", "Orders", "Customer confirms the delivered order reached him", true);
   addEndpoint("post", "/api/v1/orders/{id}/rate", "Orders", "Rate store(s) and driver after delivery", true, rateOrderBody);
   addEndpoint("post", "/api/v1/orders/{id}/issues", "Orders", "Report missing/damaged/expired item with photo", true);
   addEndpoint("get", "/api/v1/orders/{id}/issues", "Orders", "The complaints on one order, with the admin's answer", true);

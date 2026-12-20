@@ -29,9 +29,11 @@ import {
   orderStops,
   parentOrders,
   products,
+  productImages,
   productVariants,
   storeCategories,
   stores,
+  storeWorkingHours,
   storeUsers,
   shippingCompanyCommissionClaims,
   users,
@@ -6251,5 +6253,292 @@ test("Checkout retry: one key, one order", async (t) => {
       .where(eq(parentOrders.id, first.body.order.id as number));
     assert.equal(row.idempotencyKey, null);
     assert.equal(row.idempotencyPayload, null);
+  });
+});
+
+test("Customer catalogue detail: one product and one store", async (t) => {
+  const [variantRow] = await db
+    .select()
+    .from(productVariants)
+    .where(eq(productVariants.id, bakeryVariantId));
+  assert.ok(variantRow, "the bakery fixture variant exists");
+  const [dbProduct] = await db
+    .select()
+    .from(products)
+    .where(eq(products.id, variantRow.productId));
+  assert.ok(dbProduct);
+  const [dbStore] = await db.select().from(stores).where(eq(stores.id, bakeryStoreId));
+  assert.ok(dbStore);
+
+  await t.test("1. the product comes back with its images, its variants and its store", async () => {
+    const res = await request(app).get(`/api/v1/customer/products/${dbProduct.id}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    assert.equal(res.body.product.id, dbProduct.id);
+    assert.equal(res.body.product.name, dbProduct.name);
+    assert.equal(res.body.product.description, dbProduct.description);
+    assert.equal(res.body.product.unitType, dbProduct.unitType);
+    assert.equal(res.body.product.isAvailable, dbProduct.isAvailable);
+    assert.equal(res.body.product.maxQtyPerOrder, dbProduct.maxQtyPerOrder);
+
+    const imageRows = await db
+      .select()
+      .from(productImages)
+      .where(eq(productImages.productId, dbProduct.id));
+    assert.deepEqual(
+      [...res.body.product.images].sort(),
+      imageRows.map((img) => img.imageUrl).sort(),
+      "every image, in the same set the store side holds",
+    );
+
+    const bodyVariants = res.body.product.variants as Array<Record<string, unknown>>;
+    assert.ok(bodyVariants.length > 0);
+    assert.deepEqual(
+      Object.keys(bodyVariants[0]).sort(),
+      [
+        "discountEndsAt",
+        "discountType",
+        "discountValue",
+        "finalPricePiasters",
+        "id",
+        "isAvailable",
+        "label",
+        "pricePiasters",
+        "unitType",
+      ],
+    );
+    const bodyVariant = bodyVariants.find((v) => v.id === bakeryVariantId);
+    assert.ok(bodyVariant, "the variant the fixture orders by is in the list");
+    assert.equal(typeof bodyVariant.finalPricePiasters, "number");
+
+    assert.deepEqual(Object.keys(res.body.store).sort(), [
+      "estimatedDeliveryMinutes",
+      "id",
+      "isOpen",
+      "name",
+    ]);
+    assert.equal(res.body.store.id, bakeryStoreId);
+    assert.equal(res.body.store.name, dbStore.name);
+    assert.equal(res.body.store.estimatedDeliveryMinutes, 25);
+
+    assertNoInternalFields(res.body, "the product page");
+  });
+
+  await t.test("2. an unknown product is not found", async () => {
+    const res = await request(app).get("/api/v1/customer/products/99999999");
+    assert.equal(res.status, 404);
+  });
+
+  await t.test("3. a store with no hours recorded lists none and counts as open", async () => {
+    await db.delete(storeWorkingHours).where(eq(storeWorkingHours.storeId, bakeryStoreId));
+
+    const res = await request(app).get(`/api/v1/customer/stores/${bakeryStoreId}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    assert.deepEqual(Object.keys(res.body.store).sort(), [
+      "addressText",
+      "categoryId",
+      "categoryNameAr",
+      "estimatedDeliveryMinutes",
+      "id",
+      "isOpen",
+      "logoUrl",
+      "name",
+      "phone",
+      "ratingAvg",
+      "ratingCount",
+      "workingHours",
+    ]);
+    assert.equal(res.body.store.phone, dbStore.phone);
+    assert.equal(res.body.store.addressText, dbStore.addressText);
+    assert.equal(res.body.store.estimatedDeliveryMinutes, 25);
+    assert.deepEqual(res.body.store.workingHours, [], "nothing recorded, nothing listed");
+    assert.equal(
+      res.body.store.isOpen,
+      true,
+      "an unscheduled store is open, which is what the rest of the code decides",
+    );
+
+    assertNoInternalFields(res.body, "the store page");
+  });
+
+  await t.test("4. the week's hours are the store's own rows, in day order", async () => {
+    const saved = await request(app)
+      .put("/api/v1/store/working-hours")
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({
+        hours: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+          dayOfWeek,
+          openTime: "09:00",
+          closeTime: "23:00",
+          isClosedDay: dayOfWeek === 0,
+        })),
+      });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+
+    const res = await request(app).get(`/api/v1/customer/stores/${bakeryStoreId}`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const hours = res.body.store.workingHours as Array<Record<string, unknown>>;
+    assert.equal(hours.length, 7);
+    assert.deepEqual(
+      hours.map((h) => h.dayOfWeek),
+      [0, 1, 2, 3, 4, 5, 6],
+    );
+    assert.deepEqual(Object.keys(hours[0]).sort(), [
+      "closeTime",
+      "dayOfWeek",
+      "isClosedDay",
+      "openTime",
+    ]);
+    assert.equal(hours[0].isClosedDay, true);
+    assert.equal(hours[1].openTime, "09:00");
+    assert.equal(hours[1].closeTime, "23:00");
+    assert.equal(typeof res.body.store.isOpen, "boolean");
+
+    // The fixture store had no hours before this test, and the rest of the suite orders from it.
+    await db.delete(storeWorkingHours).where(eq(storeWorkingHours.storeId, bakeryStoreId));
+  });
+
+  await t.test("5. an unknown store is not found", async () => {
+    const res = await request(app).get("/api/v1/customer/stores/99999999");
+    assert.equal(res.status, 404);
+  });
+});
+
+test("Customer confirms receipt on a delivered order", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}73`.slice(0, 11), "عميل الاستلام");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const addrRes = await request(app).post("/api/v1/customer/addresses").set(auth).send({
+    areaId: nabrohAreaId,
+    label: "البيت",
+    street: "نبروه",
+    lat: 31.189,
+    lng: 31.301,
+    isDefault: true,
+  });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  const placeOrder = async () => {
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(co.status, 201, JSON.stringify(co.body));
+    return { orderId: co.body.order.id as number, stopId: co.body.stops[0].id as number };
+  };
+
+  const deliverOrder = async (orderId: number, stopId: number) => {
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    await request(app)
+      .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    const arrive = await request(app)
+      .post(`/api/v1/driver/stops/${stopId}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    await request(app)
+      .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arrive.body.pickupCode });
+    const deliver = await request(app)
+      .post(`/api/v1/driver/orders/${orderId}/deliver`)
+      .set("Authorization", `Bearer ${driver1Token}`);
+    assert.equal(deliver.status, 200, JSON.stringify(deliver.body));
+  };
+
+  const { orderId, stopId } = await placeOrder();
+  await deliverOrder(orderId, stopId);
+
+  let confirmedAt = "";
+
+  await t.test("1. a delivered order takes the confirmation, and no money moves", async () => {
+    const ledgerBefore = await db
+      .select()
+      .from(financialLedger)
+      .where(eq(financialLedger.parentOrderId, orderId));
+    const [before] = await db.select().from(parentOrders).where(eq(parentOrders.id, orderId));
+    assert.equal(before.customerConfirmedAt, null);
+
+    const res = await request(app).post(`/api/v1/orders/${orderId}/confirm-receipt`).set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.order.customerConfirmedAt, "the answer carries the stamp");
+    assert.equal(res.body.order.displayStatus, "delivered");
+    confirmedAt = res.body.order.customerConfirmedAt as string;
+
+    const [after] = await db.select().from(parentOrders).where(eq(parentOrders.id, orderId));
+    assert.ok(after.customerConfirmedAt);
+    assert.equal(after.customerConfirmedAt.toISOString(), confirmedAt);
+    assert.equal(after.totalPlatformCommissionPiasters, before.totalPlatformCommissionPiasters);
+
+    const ledgerAfter = await db
+      .select()
+      .from(financialLedger)
+      .where(eq(financialLedger.parentOrderId, orderId));
+    assert.equal(
+      ledgerAfter.length,
+      ledgerBefore.length,
+      "confirming receipt writes no ledger row",
+    );
+  });
+
+  await t.test("2. a second call answers the same thing and changes nothing", async () => {
+    const res = await request(app).post(`/api/v1/orders/${orderId}/confirm-receipt`).set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.order.customerConfirmedAt, confirmedAt);
+
+    const [row] = await db.select().from(parentOrders).where(eq(parentOrders.id, orderId));
+    assert.equal(row.customerConfirmedAt?.toISOString(), confirmedAt, "the first stamp stands");
+  });
+
+  await t.test("3. an order that has not been delivered is refused with a code", async () => {
+    const fresh = await placeOrder();
+    const res = await request(app)
+      .post(`/api/v1/orders/${fresh.orderId}/confirm-receipt`)
+      .set(auth);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, "ORDER_NOT_DELIVERED");
+
+    const [row] = await db.select().from(parentOrders).where(eq(parentOrders.id, fresh.orderId));
+    assert.equal(row.customerConfirmedAt, null);
+  });
+
+  await t.test("4. another customer's order is not found", async () => {
+    const other = await loginCustomer(`012${suffix}74`.slice(0, 11), "عميل تاني");
+    const res = await request(app)
+      .post(`/api/v1/orders/${orderId}/confirm-receipt`)
+      .set("Authorization", `Bearer ${other.accessToken}`);
+    assert.equal(res.status, 404, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, "NOT_FOUND");
+  });
+
+  await t.test("5. the confirmation is optional: an unconfirmed order is still rated", async () => {
+    const second = await placeOrder();
+    await deliverOrder(second.orderId, second.stopId);
+
+    const rate = await request(app)
+      .post(`/api/v1/orders/${second.orderId}/rate`)
+      .set(auth)
+      .send({ storeRatings: [{ orderStopId: second.stopId, rating: 4 }] });
+    assert.equal(rate.status, 201, JSON.stringify(rate.body));
+
+    const [row] = await db
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, second.orderId));
+    assert.equal(row.customerConfirmedAt, null, "the rating needed no confirmation");
+
+    // The stamp is still there to be taken afterwards, and the delivery never waited for it.
+    const confirm = await request(app)
+      .post(`/api/v1/orders/${second.orderId}/confirm-receipt`)
+      .set(auth);
+    assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
   });
 });

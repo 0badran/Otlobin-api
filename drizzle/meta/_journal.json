@@ -148,6 +148,13 @@
       "when": 1797778056387,
       "tag": "0020_simple_blackheart",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797778725402,
+      "tag": "0021_broken_gauntlet",
+      "breakpoints": true
     }
   ]
 }

@@ -9,9 +9,10 @@ import {
   storeCategories,
   stores,
   storeSubCategories,
+  storeWorkingHours,
 } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { getVariantNetPrice } from "../../services/pricing.service.ts";
+import { computeEstimatedDeliveryMinutes, getVariantNetPrice } from "../../services/pricing.service.ts";
 import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
 import { notFound } from "../../utils/errors.ts";
 import {
@@ -209,5 +210,121 @@ catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), as
         startingPricePiasters: v ? getVariantNetPrice(v, now) : null,
       };
     }),
+  });
+});
+
+// One product, for a product page or a deep link: every image, every variant at the price the
+// customer pays, whether it can be ordered, and the store it comes from. Public, like the rest of
+// the catalogue.
+catalogRouter.get("/products/:id", validate({ params: customerIdParam }), async (req, res) => {
+  const productId = Number(req.params.id);
+  const now = new Date();
+
+  const [row] = await db
+    .select({ product: products, store: stores })
+    .from(products)
+    .innerJoin(stores, eq(products.storeId, stores.id))
+    .where(
+      and(eq(products.id, productId), eq(products.isArchived, false), eq(stores.isApproved, true)),
+    );
+  if (!row) throw notFound("Product not found");
+
+  const openMap = await computeStoreOpenMap(db, [row.store], now);
+  const variants = await db
+    .select()
+    .from(productVariants)
+    .where(and(eq(productVariants.productId, productId), eq(productVariants.isArchived, false)))
+    .orderBy(asc(productVariants.sortOrder));
+  const images = await db
+    .select()
+    .from(productImages)
+    .where(eq(productImages.productId, productId))
+    .orderBy(asc(productImages.sortOrder));
+
+  const product = row.product;
+  res.json({
+    product: {
+      id: product.id,
+      subCategoryId: product.subCategoryId,
+      masterProductId: product.masterProductId,
+      name: product.name,
+      description: product.description,
+      unitType: product.unitType,
+      barcode: product.barcode,
+      isAvailable: product.isAvailable,
+      maxQtyPerOrder: product.maxQtyPerOrder,
+      images: images.map((img) => img.imageUrl),
+      variants: variants.map((v) => ({
+        id: v.id,
+        label: v.label,
+        unitType: v.unitType,
+        pricePiasters: v.pricePiasters,
+        finalPricePiasters: getVariantNetPrice(v, now),
+        discountType: v.discountType,
+        discountValue: v.discountValue,
+        discountEndsAt: v.discountEndsAt,
+        isAvailable: product.isAvailable && v.isAvailable,
+      })),
+    },
+    store: {
+      id: row.store.id,
+      name: row.store.name,
+      isOpen: openMap.get(row.store.id) ?? false,
+      // The estimate a one-store order from here gets at checkout.
+      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(1),
+    },
+  });
+});
+
+// One store, for its own page: the phone, the address and the week's working hours, which the app
+// has never been given, next to the open state and the delivery estimate.
+catalogRouter.get("/stores/:id", validate({ params: customerIdParam }), async (req, res) => {
+  const storeId = Number(req.params.id);
+  const now = new Date();
+
+  const [row] = await db
+    .select({ store: stores, category: storeCategories })
+    .from(stores)
+    .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
+    .where(
+      and(
+        eq(stores.id, storeId),
+        eq(stores.isApproved, true),
+        eq(storeCategories.isActive, true),
+      ),
+    );
+  if (!row) throw notFound("Store not found");
+
+  const openMap = await computeStoreOpenMap(db, [row.store], now);
+  // The same rows the store side writes and the open check reads, so the customer's week and the
+  // platform's open state can never disagree.
+  const hours = await db
+    .select()
+    .from(storeWorkingHours)
+    .where(eq(storeWorkingHours.storeId, storeId))
+    .orderBy(asc(storeWorkingHours.dayOfWeek));
+
+  res.json({
+    store: {
+      id: row.store.id,
+      name: row.store.name,
+      logoUrl: row.store.logoUrl,
+      categoryId: row.category.id,
+      categoryNameAr: row.category.nameAr,
+      phone: row.store.phone,
+      addressText: row.store.addressText,
+      isOpen: openMap.get(row.store.id) ?? false,
+      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(1),
+      ratingAvg: row.store.ratingAvg,
+      ratingCount: row.store.ratingCount,
+      // Empty when the store has recorded no hours at all; isOpen above is then the platform's own
+      // default for an unscheduled store, which is open unless it was forced closed.
+      workingHours: hours.map((h) => ({
+        dayOfWeek: h.dayOfWeek,
+        openTime: h.openTime,
+        closeTime: h.closeTime,
+        isClosedDay: h.isClosedDay,
+      })),
+    },
   });
 });
