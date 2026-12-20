@@ -21,7 +21,8 @@ export function customerOrderView(order: ParentOrderRow) {
   return {
     id: order.id,
     orderNumber: order.orderNumber,
-    status: order.status,
+    // The parent status is the delivery side's own state, and awaiting_stores is the first of them.
+    // The customer's status is displayStatus, and it is the only one he is given.
     displayStatus: getCustomerDisplayStatus(order.status),
     substitutionPreference: order.substitutionPreference,
     stopsCount: order.stopsCount,

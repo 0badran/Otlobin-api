@@ -228,6 +228,11 @@ function collectKeys(value: unknown, into: Set<string>): void {
   }
 }
 
+/** The raw parent status is internal even though a stop's own status is still shown. */
+function assertNoRawOrderStatus(order: Record<string, unknown>, label: string): void {
+  assert.equal("status" in order, false, `${label} still hands over the raw parent status`);
+}
+
 function assertNoInternalFields(body: unknown, label: string): void {
   const keys = new Set<string>();
   collectKeys(body, keys);
@@ -1014,7 +1019,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
       .set("Authorization", `Bearer ${token}`);
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return res.body as {
-      order: Record<string, unknown> & { status: string; stopsCount: number; totalCustomerDuePiasters: number };
+      order: Record<string, unknown> & { displayStatus: string; stopsCount: number; totalCustomerDuePiasters: number };
       pendingItemDecisions: Array<{ substitutionId: number; options: string[] }>;
       stops: Array<{ id: number; storeId: number; status: string; subtotalPiasters: number }>;
     };
@@ -1205,7 +1210,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     assert.equal(item.isRemovedByStore, true);
     const detail = await orderDetail(order.orderId, order.token);
     assert.equal(detail.stops[0].subtotalPiasters, 1000);
-    assert.equal(detail.order.status, "ready_for_driver");
+    assert.equal(detail.order.displayStatus, "preparing_order");
     await restoreCatalogue();
   });
 
@@ -1280,7 +1285,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
       .post(`/api/v1/orders/${order.orderId}/stops/${s1.id}/cancel`)
       .set("Authorization", `Bearer ${order.token}`);
     assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
-    assert.equal(cancelled.body.order.status, "ready_for_driver");
+    assert.equal(cancelled.body.order.displayStatus, "preparing_order");
     assert.equal(cancelled.body.order.stopsCount, 1);
 
     // The store that had prepared is still owed what it prepared, and the platform earned its cut.
@@ -1339,7 +1344,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
       .post(`/api/v1/orders/${order.orderId}/cancel`)
       .set("Authorization", `Bearer ${order.token}`);
     assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
-    assert.equal(cancelled.body.order.status, "cancelled");
+    assert.equal(cancelled.body.order.displayStatus, "cancelled");
 
     const owed = await db
       .select()
@@ -1419,7 +1424,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     assert.equal((await stopRowById(timedOut.id)).cancelReasonCode, "store_rejected");
     const replacement = detail.stops.find((stop) => stop.storeId === samePrice.storeId);
     assert.ok(replacement, "the same-price store was found without asking anyone");
-    assert.equal(detail.order.status, "awaiting_stores");
+    assert.equal(detail.order.displayStatus, "awaiting_stores");
 
     const accepted = await accept(replacement.id, samePrice.token);
     assert.equal(accepted.body.order.status, "ready_for_driver");
@@ -5561,6 +5566,7 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
 
   await t.test("2. checkout answers with the order the customer placed", async () => {
     assertNoInternalFields(co.body, "POST /orders/checkout");
+    assertNoRawOrderStatus(co.body.order, "POST /orders/checkout");
     assert.equal(co.body.order.id, orderId);
     assert.ok(co.body.order.orderNumber);
     assert.equal(co.body.order.displayStatus, "awaiting_stores");
@@ -5578,6 +5584,7 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
     assertNoInternalFields(res.body, "GET /orders");
     const mine = res.body.orders.find((o: { id: number }) => o.id === orderId);
     assert.ok(mine);
+    assertNoRawOrderStatus(mine, "GET /orders");
     assert.equal(mine.displayStatus, "awaiting_stores");
   });
 
@@ -5585,6 +5592,7 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
     const res = await request(app).get(`/api/v1/orders/${orderId}`).set(auth);
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assertNoInternalFields(res.body, "GET /orders/:id");
+    assertNoRawOrderStatus(res.body.order, "GET /orders/:id");
     assert.equal(res.body.order.canSelfCancel, true);
     assert.equal(res.body.order.addressSnapshot.street, "نبروه");
     assert.ok(Array.isArray(res.body.pendingItemDecisions));
@@ -5606,6 +5614,7 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
     const stopCancel = await request(app).post(`/api/v1/orders/${orderId}/stops/${stopId}/cancel`).set(auth);
     assert.equal(stopCancel.status, 200, JSON.stringify(stopCancel.body));
     assertNoInternalFields(stopCancel.body, "POST /orders/:id/stops/:stopId/cancel");
+    assertNoRawOrderStatus(stopCancel.body.order, "POST /orders/:id/stops/:stopId/cancel");
 
     await fillCart();
     const second = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
@@ -5616,6 +5625,7 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
       .send({ reason: "غيّرت رأيي" });
     assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
     assertNoInternalFields(cancel.body, "POST /orders/:id/cancel");
+    assertNoRawOrderStatus(cancel.body.order, "POST /orders/:id/cancel");
     assert.equal(cancel.body.order.displayStatus, "cancelled");
   });
 });
