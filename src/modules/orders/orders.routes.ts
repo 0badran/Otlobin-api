@@ -17,9 +17,17 @@ import { checkoutBody, listOrdersQuery, orderIdParam } from "./orders.schema.ts"
 export const ordersCoreRouter = Router();
 
 ordersCoreRouter.post("/checkout", validate({ body: checkoutBody }), async (req, res) => {
-  const { addressId, substitutionPreference } = req.body as z.infer<typeof checkoutBody>;
-  const result = await checkoutCustomerOrder(req.user!.id, addressId, substitutionPreference);
-  res.status(201).json(result);
+  const { addressId, substitutionPreference, idempotencyKey } = req.body as z.infer<
+    typeof checkoutBody
+  >;
+  const result = await checkoutCustomerOrder(
+    req.user!.id,
+    addressId,
+    substitutionPreference,
+    idempotencyKey,
+  );
+  // A retry answers with the order the first call created, so it is a 200 rather than a new 201.
+  res.status(result.replayed ? 200 : 201).json(result);
 });
 
 ordersCoreRouter.get("/", validate({ query: listOrdersQuery }), async (req, res) => {

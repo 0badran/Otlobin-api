@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -28,6 +29,20 @@ export interface AddressSnapshot {
   landmark?: string | null;
   lat: number;
   lng: number;
+}
+
+/** One line of the cart a checkout was placed with, as the retry check compares it. */
+export interface CheckoutIdempotencyLine {
+  variantId: number;
+  quantity: number;
+  notes: string | null;
+}
+
+/** What one checkout attempt asked for. A key that comes back with anything else is a different order. */
+export interface CheckoutIdempotencyPayload {
+  addressId: number;
+  substitutionPreference: string;
+  items: CheckoutIdempotencyLine[];
 }
 
 export const parentOrders = pgTable("parent_orders", {
@@ -85,9 +100,20 @@ export const parentOrders = pgTable("parent_orders", {
   }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
+  /**
+   * The app's key for one checkout attempt. A retry with the same key answers with the order that was
+   * already placed instead of placing a second one, and the key is unique per customer.
+   */
+  idempotencyKey: varchar("idempotency_key", { length: 100 }),
+  /** What that attempt asked for, so a key reused for a different order can be told apart. */
+  idempotencyPayload: jsonb("idempotency_payload").$type<CheckoutIdempotencyPayload>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  uniqueIndex("parent_orders_customer_idempotency_idx")
+    .on(table.customerId, table.idempotencyKey)
+    .where(sql`${table.idempotencyKey} is not null`),
+]);
 
 export const orderStops = pgTable("order_stops", {
   id: serial("id").primaryKey(),

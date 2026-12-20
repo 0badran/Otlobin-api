@@ -19,6 +19,11 @@ export const checkoutBody = z.object({
       SUBSTITUTION_PREFERENCES.ASK,
     ])
     .default(SUBSTITUTION_PREFERENCES.ASK),
+  /**
+   * The app's key for this checkout attempt. Send the same key on a retry and the order that was
+   * already placed comes back instead of a second one. Omitting it keeps the old behaviour.
+   */
+  idempotencyKey: z.string().trim().min(8).max(100).optional(),
 });
 
 export const substitutionDecisionParams = z.object({

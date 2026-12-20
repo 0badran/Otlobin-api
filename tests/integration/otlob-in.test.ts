@@ -24,6 +24,7 @@ import {
   orderItemSubstitutions,
   orderItems,
   orderOtps,
+  orderRatings,
   orderStatusHistory,
   orderStops,
   parentOrders,
@@ -5963,5 +5964,292 @@ test("Order list: cursor paging and a status filter in the customer's own words"
 
     const badCursor = await request(app).get("/api/v1/orders?cursor=abc").set(auth);
     assert.equal(badCursor.status, 400);
+  });
+});
+
+test("Rating an order once: a repeat corrects the row instead of adding one", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}71`.slice(0, 11), "عميل التقييم");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const addrRes = await request(app).post("/api/v1/customer/addresses").set(auth).send({
+    areaId: nabrohAreaId,
+    label: "البيت",
+    street: "نبروه",
+    lat: 31.189,
+    lng: 31.301,
+    isDefault: true,
+  });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set(auth)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+  const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+  const stopId = co.body.stops[0].id as number;
+
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/accept`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`);
+  await request(app)
+    .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+    .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+    .send({ driverId: driver1Id });
+  const arrive = await request(app)
+    .post(`/api/v1/driver/stops/${stopId}/arrive`)
+    .set("Authorization", `Bearer ${driver1Token}`)
+    .send({ lat: 31.189, lng: 31.301 });
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({ code: arrive.body.pickupCode });
+  const deliver = await request(app)
+    .post(`/api/v1/driver/orders/${orderId}/deliver`)
+    .set("Authorization", `Bearer ${driver1Token}`);
+  assert.equal(deliver.status, 200, JSON.stringify(deliver.body));
+
+  const storeRatingsOf = () =>
+    db
+      .select()
+      .from(orderRatings)
+      .where(
+        and(eq(orderRatings.storeId, bakeryStoreId), eq(orderRatings.targetType, "store")),
+      );
+
+  /** What the store average has to be, worked out from the rows that exist. */
+  const storeAverageFromRows = async () => {
+    const rows = await storeRatingsOf();
+    const total = rows.reduce((sum, row) => sum + row.rating, 0);
+    return { count: rows.length, avg: Number((total / rows.length).toFixed(2)) };
+  };
+
+  await t.test("1. the first rating is stored and moves the store average", async () => {
+    const res = await request(app)
+      .post(`/api/v1/orders/${orderId}/rate`)
+      .set(auth)
+      .send({
+        driverRating: 5,
+        driverComment: "سريع",
+        storeRatings: [{ orderStopId: stopId, rating: 5, comment: "خبز طازج" }],
+      });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.updated, false);
+    assert.equal(res.body.message, "Rating submitted");
+
+    const rows = await db
+      .select()
+      .from(orderRatings)
+      .where(eq(orderRatings.parentOrderId, orderId));
+    assert.equal(rows.filter((row) => row.targetType === "store").length, 1);
+    assert.equal(rows.filter((row) => row.targetType === "driver").length, 1);
+
+    const expected = await storeAverageFromRows();
+    const [store] = await db.select().from(stores).where(eq(stores.id, bakeryStoreId));
+    assert.equal(store.ratingCount, expected.count);
+    assert.equal(store.ratingAvg, expected.avg);
+  });
+
+  await t.test("2. rating the same order again corrects the row and the average", async () => {
+    const before = await storeAverageFromRows();
+
+    const res = await request(app)
+      .post(`/api/v1/orders/${orderId}/rate`)
+      .set(auth)
+      .send({
+        driverRating: 2,
+        driverComment: "اتأخر",
+        storeRatings: [{ orderStopId: stopId, rating: 1, comment: "كان بارد" }],
+      });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.updated, true);
+    assert.equal(res.body.message, "Rating updated");
+
+    const rows = await db
+      .select()
+      .from(orderRatings)
+      .where(eq(orderRatings.parentOrderId, orderId));
+    assert.equal(rows.length, 2, "one store row and one driver row, no second row for either");
+
+    const storeRow = rows.find((row) => row.targetType === "store")!;
+    assert.equal(storeRow.rating, 1);
+    assert.equal(storeRow.comment, "كان بارد");
+    const driverRow = rows.find((row) => row.targetType === "driver")!;
+    assert.equal(driverRow.rating, 2);
+    assert.equal(driverRow.comment, "اتأخر");
+
+    const expected = await storeAverageFromRows();
+    const [store] = await db.select().from(stores).where(eq(stores.id, bakeryStoreId));
+    assert.equal(store.ratingCount, before.count, "the count did not move again");
+    assert.equal(store.ratingCount, expected.count);
+    assert.equal(store.ratingAvg, expected.avg);
+    // The rating it replaced is gone from the average: the row is 1, not (5 + 1) / 2.
+    const onlyStoreRating = (await storeRatingsOf()).find((row) => row.parentOrderId === orderId)!;
+    assert.equal(onlyStoreRating.rating, 1);
+  });
+
+  await t.test("3. another order from the same customer rates the same store again", async () => {
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: bakeryVariantId, quantity: 1 });
+    const second = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    const secondOrderId = second.body.order.id as number;
+    const secondStopId = second.body.stops[0].id as number;
+
+    await request(app)
+      .post(`/api/v1/store/stops/${secondStopId}/accept`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`);
+    await request(app)
+      .post(`/api/v1/shipping-company/orders/${secondOrderId}/assign-driver`)
+      .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+      .send({ driverId: driver1Id });
+    const arrive2 = await request(app)
+      .post(`/api/v1/driver/stops/${secondStopId}/arrive`)
+      .set("Authorization", `Bearer ${driver1Token}`)
+      .send({ lat: 31.189, lng: 31.301 });
+    await request(app)
+      .post(`/api/v1/store/stops/${secondStopId}/verify-pickup`)
+      .set("Authorization", `Bearer ${bakeryStaffToken}`)
+      .send({ code: arrive2.body.pickupCode });
+    await request(app)
+      .post(`/api/v1/driver/orders/${secondOrderId}/deliver`)
+      .set("Authorization", `Bearer ${driver1Token}`);
+
+    const res = await request(app)
+      .post(`/api/v1/orders/${secondOrderId}/rate`)
+      .set(auth)
+      .send({ storeRatings: [{ orderStopId: secondStopId, rating: 4 }] });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+
+    const expected = await storeAverageFromRows();
+    const [store] = await db.select().from(stores).where(eq(stores.id, bakeryStoreId));
+    assert.equal(store.ratingCount, expected.count, "a new order is a new rating");
+    assert.equal(store.ratingAvg, expected.avg);
+  });
+});
+
+test("Checkout retry: one key, one order", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}72`.slice(0, 11), "عميل التكرار");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const addrRes = await request(app).post("/api/v1/customer/addresses").set(auth).send({
+    areaId: nabrohAreaId,
+    label: "البيت",
+    street: "نبروه",
+    lat: 31.189,
+    lng: 31.301,
+    isDefault: true,
+  });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  const addItem = async (quantity = 1) => {
+    const res = await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: bakeryVariantId, quantity });
+    assert.ok([200, 201].includes(res.status), JSON.stringify(res.body));
+  };
+
+  const orderCount = async () => {
+    const rows = await db
+      .select({ id: parentOrders.id })
+      .from(parentOrders)
+      .where(eq(parentOrders.customerId, cust.user.id));
+    return rows.length;
+  };
+
+  const keyA = `retry-${suffix}-a`;
+  const keyB = `retry-${suffix}-b`;
+  let firstOrderId = 0;
+
+  await t.test("1. the same key twice answers with the order the first call created", async () => {
+    await addItem();
+    const first = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set(auth)
+      .send({ addressId, idempotencyKey: keyA });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.replayed, false);
+    firstOrderId = first.body.order.id as number;
+
+    const again = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set(auth)
+      .send({ addressId, idempotencyKey: keyA });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.replayed, true);
+    assert.equal(again.body.order.id, firstOrderId);
+    assert.equal(again.body.order.orderNumber, first.body.order.orderNumber);
+    assert.deepEqual(again.body.stops, first.body.stops);
+
+    assert.equal(await orderCount(), 1, "the retry created no second order");
+    const [row] = await db.select().from(parentOrders).where(eq(parentOrders.id, firstOrderId));
+    assert.equal(row.idempotencyKey, keyA);
+    assert.ok(row.idempotencyPayload);
+    assert.equal(row.idempotencyPayload?.addressId, addressId);
+    assert.equal(row.idempotencyPayload?.items.length, 1);
+    assert.equal(row.idempotencyPayload?.items[0].variantId, bakeryVariantId);
+    assert.equal(row.idempotencyPayload?.items[0].quantity, 1);
+  });
+
+  await t.test("2. a second key is a second order", async () => {
+    await addItem();
+    const res = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set(auth)
+      .send({ addressId, idempotencyKey: keyB });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.replayed, false);
+    assert.notEqual(res.body.order.id, firstOrderId);
+    assert.equal(await orderCount(), 2);
+  });
+
+  await t.test("3. the same key with a different cart is refused", async () => {
+    await addItem(3);
+    const res = await request(app)
+      .post("/api/v1/orders/checkout")
+      .set(auth)
+      .send({ addressId, idempotencyKey: keyA });
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, "IDEMPOTENCY_KEY_REUSED");
+
+    assert.equal(await orderCount(), 2, "the refused call created nothing");
+
+    // The cart it arrived with is still there, so the customer loses nothing by the refusal.
+    const cart = await request(app).get("/api/v1/cart").set(auth);
+    assert.equal(cart.status, 200, JSON.stringify(cart.body));
+    const lines = cart.body.cart.stores.flatMap(
+      (group: { items: Array<{ quantity: number }> }) => group.items,
+    );
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].quantity, 3);
+    await request(app).delete("/api/v1/cart").set(auth);
+  });
+
+  await t.test("4. without a key nothing changes", async () => {
+    await addItem();
+    const first = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.replayed, false);
+    assert.equal(await orderCount(), 3);
+
+    // Today's behaviour on an empty cart is the same error it always was.
+    const empty = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(empty.status, 400, JSON.stringify(empty.body));
+    assert.equal(empty.body.error.code, "EMPTY_CART");
+
+    const [row] = await db
+      .select()
+      .from(parentOrders)
+      .where(eq(parentOrders.id, first.body.order.id as number));
+    assert.equal(row.idempotencyKey, null);
+    assert.equal(row.idempotencyPayload, null);
   });
 });

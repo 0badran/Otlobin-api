@@ -26,21 +26,47 @@ orderFeedbackRouter.post(
     const orderId = Number(req.params.id);
     const body = req.body as z.infer<typeof rateOrderBody>;
 
-    await db.transaction(async (tx) => {
+    const updated = await db.transaction(async (tx) => {
       const order = await getCustomerOrderOrThrow(tx, req.user!.id, orderId);
       if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
         throw badRequest("Only delivered orders can be rated", "ORDER_NOT_DELIVERED");
       }
 
+      let replaced = false;
+
       if (body.driverRating && order.driverId) {
-        await tx.insert(orderRatings).values({
-          parentOrderId: orderId,
-          customerId: req.user!.id,
-          driverId: order.driverId,
-          targetType: "driver",
-          rating: body.driverRating,
-          comment: body.driverComment ?? null,
-        });
+        // The partial unique index is what decides: the insert either lands or finds the customer's
+        // own rating for this driver on this order, which is then corrected in place. One row, so the
+        // rating can never be counted twice.
+        const inserted = await tx
+          .insert(orderRatings)
+          .values({
+            parentOrderId: orderId,
+            customerId: req.user!.id,
+            driverId: order.driverId,
+            targetType: "driver",
+            rating: body.driverRating,
+            comment: body.driverComment ?? null,
+          })
+          .onConflictDoNothing({
+            target: [orderRatings.parentOrderId, orderRatings.driverId],
+            where: sql`${orderRatings.targetType} = 'driver'`,
+          })
+          .returning({ id: orderRatings.id });
+
+        if (inserted.length === 0) {
+          replaced = true;
+          await tx
+            .update(orderRatings)
+            .set({ rating: body.driverRating, comment: body.driverComment ?? null })
+            .where(
+              and(
+                eq(orderRatings.parentOrderId, orderId),
+                eq(orderRatings.driverId, order.driverId),
+                eq(orderRatings.targetType, "driver"),
+              ),
+            );
+        }
       }
 
       if (body.storeRatings) {
@@ -51,16 +77,39 @@ orderFeedbackRouter.post(
             .where(and(eq(orderStops.id, sr.orderStopId), eq(orderStops.parentOrderId, orderId)));
           if (!stop) continue;
 
-          await tx.insert(orderRatings).values({
-            parentOrderId: orderId,
-            orderStopId: stop.id,
-            customerId: req.user!.id,
-            storeId: stop.storeId,
-            targetType: "store",
-            rating: sr.rating,
-            comment: sr.comment ?? null,
-          });
+          const inserted = await tx
+            .insert(orderRatings)
+            .values({
+              parentOrderId: orderId,
+              orderStopId: stop.id,
+              customerId: req.user!.id,
+              storeId: stop.storeId,
+              targetType: "store",
+              rating: sr.rating,
+              comment: sr.comment ?? null,
+            })
+            .onConflictDoNothing({
+              target: [orderRatings.parentOrderId, orderRatings.storeId],
+              where: sql`${orderRatings.targetType} = 'store'`,
+            })
+            .returning({ id: orderRatings.id });
 
+          if (inserted.length === 0) {
+            replaced = true;
+            await tx
+              .update(orderRatings)
+              .set({ rating: sr.rating, comment: sr.comment ?? null })
+              .where(
+                and(
+                  eq(orderRatings.parentOrderId, orderId),
+                  eq(orderRatings.storeId, stop.storeId),
+                  eq(orderRatings.targetType, "store"),
+                ),
+              );
+          }
+
+          // The average is recomputed from the rows that exist, so a corrected rating moves it once,
+          // to the value it should be, rather than adding a second entry to a running total.
           const [agg] = await tx
             .select({
               avg: sql<number>`coalesce(avg(${orderRatings.rating}), 0)::float8`,
@@ -75,9 +124,14 @@ orderFeedbackRouter.post(
             .where(eq(stores.id, stop.storeId));
         }
       }
+
+      return replaced;
     });
 
-    res.status(201).json({ message: "Rating submitted" });
+    res.status(updated ? 200 : 201).json({
+      message: updated ? "Rating updated" : "Rating submitted",
+      updated,
+    });
   },
 );
 

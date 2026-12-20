@@ -14,6 +14,7 @@ import { db, type DbTransaction } from "../../db/index.ts";
 import {
   addresses,
   cartItems,
+  carts,
   deliveryAreas,
   deliveryZones,
   financialLedger,
@@ -48,168 +49,303 @@ import {
 import { badRequest, conflict, forbidden, notFound } from "../../utils/errors.ts";
 import { formatStopCode, generateOrderNumber } from "../../utils/order-code.ts";
 
+export interface CheckoutResult {
+  order: ReturnType<typeof customerOrderView>;
+  stops: ReturnType<typeof customerStopView>[];
+  /** True when this answer is the order an earlier call with the same idempotency key created. */
+  replayed: boolean;
+}
+
+/** The cart as the retry check compares it: one line per variant, in a stable order. */
+async function currentCartLines(customerId: number) {
+  const [cart] = await db.select().from(carts).where(eq(carts.customerId, customerId));
+  if (!cart) {
+    return [];
+  }
+  const rows = await db
+    .select({
+      variantId: cartItems.variantId,
+      quantity: cartItems.quantity,
+      notes: cartItems.notes,
+    })
+    .from(cartItems)
+    .where(eq(cartItems.cartId, cart.id));
+  return rows.sort((a, b) => a.variantId - b.variantId);
+}
+
+/**
+ * A checkout retry: the app sends the same key again because it never saw the first answer. The order
+ * that key already created is returned, and nothing is created twice.
+ *
+ * The same key with something else is a different order and is refused. A retry arrives with an empty
+ * cart, because the first call consumed it, and an empty cart cannot express a different intent, so it
+ * replays; a cart that still has lines has to be the cart the order was placed with.
+ */
+async function replayIdempotentCheckout(
+  customerId: number,
+  idempotencyKey: string,
+  addressId: number,
+  substitutionPreference: SubstitutionPreference,
+): Promise<CheckoutResult | null> {
+  const [order] = await db
+    .select()
+    .from(parentOrders)
+    .where(
+      and(eq(parentOrders.customerId, customerId), eq(parentOrders.idempotencyKey, idempotencyKey)),
+    );
+  if (!order) {
+    return null;
+  }
+
+  const payload = order.idempotencyPayload;
+  const sameRequest =
+    payload !== null &&
+    payload.addressId === addressId &&
+    payload.substitutionPreference === substitutionPreference;
+  const cartLines = await currentCartLines(customerId);
+  const sameCart =
+    payload !== null && JSON.stringify(cartLines) === JSON.stringify(payload.items);
+
+  if (!sameRequest || (cartLines.length > 0 && !sameCart)) {
+    throw conflict(
+      "This idempotency key was already used for a different order",
+      "IDEMPOTENCY_KEY_REUSED",
+    );
+  }
+
+  const stops = await db
+    .select()
+    .from(orderStops)
+    .where(eq(orderStops.parentOrderId, order.id))
+    .orderBy(asc(orderStops.sequenceOrder));
+
+  return {
+    order: customerOrderView(order),
+    stops: stops.map(customerStopView),
+    replayed: true,
+  };
+}
+
+function isIdempotencyConflict(error: unknown): boolean {
+  const candidate = error as { code?: string; constraint?: string };
+  return (
+    candidate?.code === "23505" &&
+    (candidate.constraint ?? "").includes("parent_orders_customer_idempotency_idx")
+  );
+}
+
 export async function checkoutCustomerOrder(
   customerId: number,
   addressId: number,
   substitutionPreference: SubstitutionPreference = SUBSTITUTION_PREFERENCES.ASK,
-) {
-  const created = await db.transaction(async (tx) => {
-    // Row lock prevents concurrent checkouts from booking the same unpaidDebtPiasters twice.
-    const [lockedCustomer] = await tx
-      .select()
-      .from(users)
-      .where(eq(users.id, customerId))
-      .for("update");
-    if (!lockedCustomer || lockedCustomer.isBanned) {
-      throw forbidden("Account is banned or unavailable", "ACCOUNT_BANNED");
+  idempotencyKey?: string,
+): Promise<CheckoutResult> {
+  if (idempotencyKey) {
+    const replay = await replayIdempotentCheckout(
+      customerId,
+      idempotencyKey,
+      addressId,
+      substitutionPreference,
+    );
+    if (replay) {
+      return replay;
     }
-    if (lockedCustomer.isCodBlocked) {
-      throw forbidden("Cash on delivery is disabled for this account", "COD_BLOCKED");
-    }
+  }
 
-    const [addrRow] = await tx
-      .select({ address: addresses, area: deliveryAreas, zone: deliveryZones })
-      .from(addresses)
-      .innerJoin(deliveryAreas, eq(addresses.areaId, deliveryAreas.id))
-      .innerJoin(deliveryZones, eq(deliveryAreas.deliveryZoneId, deliveryZones.id))
-      .where(and(eq(addresses.id, addressId), eq(addresses.userId, customerId)));
-
-    if (!addrRow || !addrRow.area.isActive || !addrRow.zone.isActive) {
-      throw badRequest("Invalid or inactive delivery address", "INVALID_ADDRESS");
-    }
-
-    const preview = await buildCartPreview(tx, customerId, addressId);
-    if (preview.stores.length === 0) throw badRequest("Cart is empty", "EMPTY_CART");
-
-    const settings = await getPlatformSettingsRow(tx);
-    if (preview.stores.length > settings.maxStoresPerOrder) {
-      throw badRequest(
-        `Maximum ${settings.maxStoresPerOrder} stores allowed per order`,
-        "MAX_STORES_EXCEEDED",
-      );
-    }
-
-    for (const storeGroup of preview.stores) {
-      if (!storeGroup.isCurrentlyOpen) {
-        throw badRequest(`Store "${storeGroup.storeName}" is currently closed`, "STORE_CLOSED");
+  let created: {
+    parentOrder: typeof parentOrders.$inferSelect;
+    stops: (typeof orderStops.$inferSelect)[];
+  };
+  try {
+    created = await db.transaction(async (tx) => {
+      // Row lock prevents concurrent checkouts from booking the same unpaidDebtPiasters twice.
+      const [lockedCustomer] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, customerId))
+        .for("update");
+      if (!lockedCustomer || lockedCustomer.isBanned) {
+        throw forbidden("Account is banned or unavailable", "ACCOUNT_BANNED");
       }
-      const unavailableItem = storeGroup.items.find((i) => !i.isAvailable);
-      if (unavailableItem) {
+      if (lockedCustomer.isCodBlocked) {
+        throw forbidden("Cash on delivery is disabled for this account", "COD_BLOCKED");
+      }
+
+      const [addrRow] = await tx
+        .select({ address: addresses, area: deliveryAreas, zone: deliveryZones })
+        .from(addresses)
+        .innerJoin(deliveryAreas, eq(addresses.areaId, deliveryAreas.id))
+        .innerJoin(deliveryZones, eq(deliveryAreas.deliveryZoneId, deliveryZones.id))
+        .where(and(eq(addresses.id, addressId), eq(addresses.userId, customerId)));
+
+      if (!addrRow || !addrRow.area.isActive || !addrRow.zone.isActive) {
+        throw badRequest("Invalid or inactive delivery address", "INVALID_ADDRESS");
+      }
+
+      const preview = await buildCartPreview(tx, customerId, addressId);
+      if (preview.stores.length === 0) throw badRequest("Cart is empty", "EMPTY_CART");
+
+      const settings = await getPlatformSettingsRow(tx);
+      if (preview.stores.length > settings.maxStoresPerOrder) {
         throw badRequest(
-          `Product "${unavailableItem.productName}" is no longer available`,
-          "PRODUCT_UNAVAILABLE",
+          `Maximum ${settings.maxStoresPerOrder} stores allowed per order`,
+          "MAX_STORES_EXCEEDED",
         );
       }
-    }
 
-    if (!preview.minOrderCheck.satisfied) {
-      throw badRequest(
-        `Minimum order subtotal is ${Math.round((preview.minOrderCheck.minAmountPiasters ?? 0) / 100)} EGP`,
-        "MIN_ORDER_NOT_MET",
-      );
-    }
-    if (!preview.maxOrderCheck.satisfied) {
-      throw badRequest(
-        `Maximum order subtotal is ${Math.round((preview.maxOrderCheck.maxAmountPiasters ?? 0) / 100)} EGP`,
-        "MAX_ORDER_EXCEEDED",
-      );
-    }
+      for (const storeGroup of preview.stores) {
+        if (!storeGroup.isCurrentlyOpen) {
+          throw badRequest(`Store "${storeGroup.storeName}" is currently closed`, "STORE_CLOSED");
+        }
+        const unavailableItem = storeGroup.items.find((i) => !i.isAvailable);
+        if (unavailableItem) {
+          throw badRequest(
+            `Product "${unavailableItem.productName}" is no longer available`,
+            "PRODUCT_UNAVAILABLE",
+          );
+        }
+      }
 
-    const now = new Date();
-    const slaDeadline = new Date(now.getTime() + settings.storeSlaMinutes * 60 * 1000);
-    const orderNumber = generateOrderNumber();
+      if (!preview.minOrderCheck.satisfied) {
+        throw badRequest(
+          `Minimum order subtotal is ${Math.round((preview.minOrderCheck.minAmountPiasters ?? 0) / 100)} EGP`,
+          "MIN_ORDER_NOT_MET",
+        );
+      }
+      if (!preview.maxOrderCheck.satisfied) {
+        throw badRequest(
+          `Maximum order subtotal is ${Math.round((preview.maxOrderCheck.maxAmountPiasters ?? 0) / 100)} EGP`,
+          "MAX_ORDER_EXCEEDED",
+        );
+      }
 
-    const [parentOrder] = await tx
-      .insert(parentOrders)
-      .values({
-        orderNumber,
-        customerId,
-        deliveryZoneId: addrRow.zone.id,
-        deliveryAreaId: addrRow.area.id,
-        addressSnapshot: {
-          areaId: addrRow.area.id,
-          areaNameAr: addrRow.area.nameAr,
-          zoneId: addrRow.zone.id,
-          zoneNameAr: addrRow.zone.nameAr,
-          label: addrRow.address.label,
-          street: addrRow.address.street,
-          building: addrRow.address.building,
-          floor: addrRow.address.floor,
-          apartment: addrRow.address.apartment,
-          landmark: addrRow.address.landmark,
-          lat: addrRow.address.lat,
-          lng: addrRow.address.lng,
-        },
-        status: PARENT_ORDER_STATUSES.AWAITING_STORES,
-        substitutionPreference,
-        stopsCount: preview.stopsCount,
-        originalSubtotalPiasters: preview.subtotalPiasters,
-        subtotalPiasters: preview.subtotalPiasters,
-        baseDeliveryFeePiasters: preview.deliveryFeeBreakdown!.baseDeliveryFeePiasters,
-        extraStopsFeePiasters: preview.deliveryFeeBreakdown!.extraStopsFeePiasters,
-        appliedDebtPiasters: preview.appliedDebtPiasters,
-        totalCustomerDuePiasters: preview.totalCustomerDuePiasters,
-        totalDriverPayStoresPiasters: preview.totalDriverPayStoresPiasters,
-        totalPlatformCommissionPiasters: preview.totalPlatformCommissionPiasters,
-        estimatedDeliveryAt: new Date(now.getTime() + preview.estimatedMinutes * 60 * 1000),
-      })
-      .returning();
+      const now = new Date();
+      const slaDeadline = new Date(now.getTime() + settings.storeSlaMinutes * 60 * 1000);
+      const orderNumber = generateOrderNumber();
 
-    const createdStops = [];
-    for (let idx = 0; idx < preview.stores.length; idx++) {
-      const group = preview.stores[idx];
-      const [stop] = await tx
-        .insert(orderStops)
+      const [parentOrder] = await tx
+        .insert(parentOrders)
         .values({
-          parentOrderId: parentOrder.id,
-          storeId: group.storeId,
-          stopCode: formatStopCode(orderNumber, idx + 1),
-          sequenceOrder: idx + 1,
-          status: STOP_STATUSES.AWAITING_STORE,
-          customerResolutionPending: false,
-          originalSubtotalPiasters: group.subtotalPiasters,
-          subtotalPiasters: group.subtotalPiasters,
-          commissionPiasters: group.commissionPiasters,
-          driverPayStorePiasters: group.driverPayStorePiasters,
-          slaDeadlineAt: slaDeadline,
+          orderNumber,
+          customerId,
+          deliveryZoneId: addrRow.zone.id,
+          deliveryAreaId: addrRow.area.id,
+          addressSnapshot: {
+            areaId: addrRow.area.id,
+            areaNameAr: addrRow.area.nameAr,
+            zoneId: addrRow.zone.id,
+            zoneNameAr: addrRow.zone.nameAr,
+            label: addrRow.address.label,
+            street: addrRow.address.street,
+            building: addrRow.address.building,
+            floor: addrRow.address.floor,
+            apartment: addrRow.address.apartment,
+            landmark: addrRow.address.landmark,
+            lat: addrRow.address.lat,
+            lng: addrRow.address.lng,
+          },
+          status: PARENT_ORDER_STATUSES.AWAITING_STORES,
+          substitutionPreference,
+          stopsCount: preview.stopsCount,
+          originalSubtotalPiasters: preview.subtotalPiasters,
+          subtotalPiasters: preview.subtotalPiasters,
+          baseDeliveryFeePiasters: preview.deliveryFeeBreakdown!.baseDeliveryFeePiasters,
+          extraStopsFeePiasters: preview.deliveryFeeBreakdown!.extraStopsFeePiasters,
+          appliedDebtPiasters: preview.appliedDebtPiasters,
+          totalCustomerDuePiasters: preview.totalCustomerDuePiasters,
+          totalDriverPayStoresPiasters: preview.totalDriverPayStoresPiasters,
+          totalPlatformCommissionPiasters: preview.totalPlatformCommissionPiasters,
+          estimatedDeliveryAt: new Date(now.getTime() + preview.estimatedMinutes * 60 * 1000),
+          idempotencyKey: idempotencyKey ?? null,
+          idempotencyPayload: idempotencyKey
+            ? {
+                addressId,
+                substitutionPreference,
+                items: preview.stores
+                  .flatMap((group) =>
+                    group.items.map((item) => ({
+                      variantId: item.variantId,
+                      quantity: item.quantity,
+                      notes: item.notes,
+                    })),
+                  )
+                  .sort((a, b) => a.variantId - b.variantId),
+              }
+            : null,
         })
         .returning();
 
-      await tx.insert(orderItems).values(
-        group.items.map((item) => ({
-          orderStopId: stop.id,
-          productId: item.productId,
-          variantId: item.variantId,
-          masterProductIdSnapshot: item.masterProductId,
-          barcodeSnapshot: item.barcode,
-          productNameSnapshot: item.productName,
-          variantLabelSnapshot: item.variantLabel,
-          unitTypeSnapshot: item.unitType,
-          quantity: item.quantity,
-          notes: item.notes,
-          unitPricePiasters: item.unitPricePiasters,
-          finalUnitPricePiasters: item.finalUnitPricePiasters,
-          totalPricePiasters: item.totalPricePiasters,
-          commissionRateBpsSnapshot: item.commissionRateBps,
-          commissionPiasters: item.commissionPiasters,
-        })),
-      );
+      const createdStops = [];
+      for (let idx = 0; idx < preview.stores.length; idx++) {
+        const group = preview.stores[idx];
+        const [stop] = await tx
+          .insert(orderStops)
+          .values({
+            parentOrderId: parentOrder.id,
+            storeId: group.storeId,
+            stopCode: formatStopCode(orderNumber, idx + 1),
+            sequenceOrder: idx + 1,
+            status: STOP_STATUSES.AWAITING_STORE,
+            customerResolutionPending: false,
+            originalSubtotalPiasters: group.subtotalPiasters,
+            subtotalPiasters: group.subtotalPiasters,
+            commissionPiasters: group.commissionPiasters,
+            driverPayStorePiasters: group.driverPayStorePiasters,
+            slaDeadlineAt: slaDeadline,
+          })
+          .returning();
 
-      createdStops.push(stop);
-    }
+        await tx.insert(orderItems).values(
+          group.items.map((item) => ({
+            orderStopId: stop.id,
+            productId: item.productId,
+            variantId: item.variantId,
+            masterProductIdSnapshot: item.masterProductId,
+            barcodeSnapshot: item.barcode,
+            productNameSnapshot: item.productName,
+            variantLabelSnapshot: item.variantLabel,
+            unitTypeSnapshot: item.unitType,
+            quantity: item.quantity,
+            notes: item.notes,
+            unitPricePiasters: item.unitPricePiasters,
+            finalUnitPricePiasters: item.finalUnitPricePiasters,
+            totalPricePiasters: item.totalPricePiasters,
+            commissionRateBpsSnapshot: item.commissionRateBps,
+            commissionPiasters: item.commissionPiasters,
+          })),
+        );
 
-    await tx.insert(orderStatusHistory).values({
-      parentOrderId: parentOrder.id,
-      actorUserId: customerId,
-      actorRole: USER_ROLES.CUSTOMER,
-      fromStatus: null,
-      toStatus: PARENT_ORDER_STATUSES.AWAITING_STORES,
-      note: "Order placed; awaiting store confirmations",
+        createdStops.push(stop);
+      }
+
+      await tx.insert(orderStatusHistory).values({
+        parentOrderId: parentOrder.id,
+        actorUserId: customerId,
+        actorRole: USER_ROLES.CUSTOMER,
+        fromStatus: null,
+        toStatus: PARENT_ORDER_STATUSES.AWAITING_STORES,
+        note: "Order placed; awaiting store confirmations",
     });
 
     await tx.delete(cartItems).where(eq(cartItems.cartId, preview.cartId));
     return { parentOrder, stops: createdStops };
-  });
+    });
+  } catch (error) {
+    // Two requests with one key can pass the lookup together. The index lets exactly one order in;
+    // the loser reads the winner's order and answers with it, which is what a retry wants.
+    if (idempotencyKey && isIdempotencyConflict(error)) {
+      const replay = await replayIdempotentCheckout(
+        customerId,
+        idempotencyKey,
+        addressId,
+        substitutionPreference,
+      );
+      if (replay) {
+        return replay;
+      }
+    }
+    throw error;
+  }
 
   for (const stop of created.stops) {
     await notifyStoreNewStop(stop.storeId, {
@@ -224,6 +360,7 @@ export async function checkoutCustomerOrder(
   return {
     order: customerOrderView(created.parentOrder),
     stops: created.stops.map(customerStopView),
+    replayed: false,
   };
 }
 
