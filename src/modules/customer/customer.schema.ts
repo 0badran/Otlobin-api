@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { idParamSchema, latSchema, lngSchema } from "../../utils/validation.ts";
+import {
+  egyptPhoneSchema,
+  idParamSchema,
+  latSchema,
+  lngSchema,
+} from "../../utils/validation.ts";
 
 export const addressBody = z.object({
   areaId: z.number().int().positive(),
@@ -35,4 +40,17 @@ export const storeProductsQuery = z.object({
 export const globalSearchQuery = z.object({
   q: z.string().trim().min(1),
   categoryId: z.coerce.number().int().positive().optional(),
+});
+
+export const customerProfilePatchBody = z.object({
+  name: z.string().trim().min(2).max(120),
+});
+
+export const phoneChangeRequestBody = z.object({
+  phone: egyptPhoneSchema,
+});
+
+export const phoneChangeVerifyBody = z.object({
+  phone: egyptPhoneSchema,
+  code: z.string().trim().regex(/^\d{6}$/, "Code must be 6 digits"),
 });

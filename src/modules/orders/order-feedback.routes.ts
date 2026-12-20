@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { PARENT_ORDER_STATUSES } from "../../config/constants.ts";
@@ -11,6 +11,7 @@ import {
 } from "../../db/schema/index.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
+import { customerIssueView } from "../../services/customer-view.service.ts";
 import { saveCompressedImage } from "../../services/image.service.ts";
 import { getCustomerOrderOrThrow } from "../../services/order-lifecycle.service.ts";
 import { badRequest } from "../../utils/errors.ts";
@@ -89,7 +90,7 @@ orderFeedbackRouter.post(
     const orderId = Number(req.params.id);
     const body = req.body as z.infer<typeof createIssueBody>;
 
-    await getCustomerOrderOrThrow(db, req.user!.id, orderId);
+    const order = await getCustomerOrderOrThrow(db, req.user!.id, orderId);
 
     let photoUrl: string | null = null;
     if (req.file) {
@@ -108,6 +109,30 @@ orderFeedbackRouter.post(
       })
       .returning();
 
-    res.status(201).json({ issue });
+    res.status(201).json({ issue: customerIssueView(issue, order.orderNumber) });
+  },
+);
+
+/**
+ * The complaints on one order, oldest first, each with the admin's answer. The order has to be the
+ * caller's, through the same helper every customer order route uses, so another customer's order
+ * answers 404 rather than an empty list.
+ */
+orderFeedbackRouter.get(
+  "/:id/issues",
+  validate({ params: orderIdParam }),
+  async (req, res) => {
+    const orderId = Number(req.params.id);
+    const order = await getCustomerOrderOrThrow(db, req.user!.id, orderId);
+
+    const rows = await db
+      .select()
+      .from(orderIssues)
+      .where(eq(orderIssues.parentOrderId, orderId))
+      .orderBy(asc(orderIssues.createdAt), asc(orderIssues.id));
+
+    res.json({
+      issues: rows.map((issue) => customerIssueView(issue, order.orderNumber)),
+    });
   },
 );

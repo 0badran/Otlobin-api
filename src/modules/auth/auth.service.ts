@@ -111,14 +111,9 @@ export async function verifyCustomerOtp(input: {
     if (user.role !== USER_ROLES.CUSTOMER) {
       throw forbidden("Please use staff login for this phone number", "ROLE_MISMATCH");
     }
-    if (name && name !== user.name) {
-      const [updated] = await db
-        .update(users)
-        .set({ name, updatedAt: new Date() })
-        .where(eq(users.id, user.id))
-        .returning();
-      user = updated;
-    }
+    // The name is only taken when the account is created. A login that carried one used to overwrite
+    // the name the customer had since chosen, which renamed him on every sign-in from a stale app.
+
   }
 
   const tokens = await issueSessionTokens(user, deviceLabel);

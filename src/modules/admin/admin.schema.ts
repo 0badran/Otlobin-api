@@ -176,6 +176,8 @@ export const updateIssueBody = z.object({
     ORDER_ISSUE_STATUSES.REJECTED,
   ]),
   adminNote: z.string().trim().max(1000).optional(),
+  /** What the customer is told. Sending it stamps repliedAt. */
+  adminReply: z.string().trim().max(1000).optional(),
 });
 
 export const banCustomerBody = z.object({

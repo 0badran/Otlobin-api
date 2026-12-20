@@ -1,10 +1,11 @@
-import type { orderItems, orderStops, parentOrders } from "../db/schema/index.ts";
+import type { orderIssues, orderItems, orderStops, parentOrders } from "../db/schema/index.ts";
 import type { CartPreviewResult, StoreGroupPreview } from "./cart-pricing.service.ts";
 import { getCustomerDisplayStatus } from "./order-lifecycle.service.ts";
 
 type ParentOrderRow = typeof parentOrders.$inferSelect;
 type OrderStopRow = typeof orderStops.$inferSelect;
 type OrderItemRow = typeof orderItems.$inferSelect;
+type OrderIssueRow = typeof orderIssues.$inferSelect;
 type StoreGroupItemPreview = StoreGroupPreview["items"][number];
 
 /**
@@ -82,6 +83,27 @@ export function customerItemView(item: OrderItemRow) {
     totalPricePiasters: item.totalPricePiasters,
     isRemovedByStore: item.isRemovedByStore,
     isSubstituted: item.isSubstituted,
+  };
+}
+
+/**
+ * A complaint the customer raised, with the admin's answer. The internal note, who resolved it and
+ * which customer raised it stay inside the API.
+ */
+export function customerIssueView(issue: OrderIssueRow, orderNumber?: string) {
+  return {
+    id: issue.id,
+    orderId: issue.parentOrderId,
+    orderNumber: orderNumber ?? null,
+    orderStopId: issue.orderStopId,
+    issueType: issue.issueType,
+    description: issue.description,
+    photoUrl: issue.photoUrl,
+    status: issue.status,
+    adminReply: issue.adminReply,
+    repliedAt: issue.repliedAt,
+    createdAt: issue.createdAt,
+    updatedAt: issue.updatedAt,
   };
 }
 

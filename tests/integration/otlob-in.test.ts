@@ -175,7 +175,7 @@ async function loginCustomer(phone: string, name?: string) {
   return verifyRes.body as {
     accessToken: string;
     refreshToken: string;
-    user: { id: number; phone: string; unpaidDebtPiasters: number };
+    user: { id: number; phone: string; name: string; role: string; unpaidDebtPiasters: number };
   };
 }
 
@@ -5627,5 +5627,241 @@ test("The customer app is handed no platform internals on cart, checkout, list, 
     assertNoInternalFields(cancel.body, "POST /orders/:id/cancel");
     assertNoRawOrderStatus(cancel.body.order, "POST /orders/:id/cancel");
     assert.equal(cancel.body.order.displayStatus, "cancelled");
+  });
+});
+
+test("Customer complaints: the customer follows the issue and reads the admin's answer", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}71`.slice(0, 11), "عميل الشكاوى");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  await request(app).delete("/api/v1/cart").set(auth);
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set(auth)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+  const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+
+  const created = await request(app)
+    .post(`/api/v1/orders/${orderId}/issues`)
+    .set(auth)
+    .send({ issueType: "missing_item", description: "ناقص كيس العيش" });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const issueId = created.body.issue.id as number;
+
+  await t.test("1. a new complaint starts open, with no answer and nothing internal in it", async () => {
+    const issue = created.body.issue as Record<string, unknown>;
+    assert.equal(issue.status, "open");
+    assert.equal(issue.adminReply, null);
+    assert.equal(issue.repliedAt, null);
+    assert.equal(issue.orderNumber, co.body.order.orderNumber);
+    assert.deepEqual(Object.keys(issue).sort(), [
+      "adminReply",
+      "createdAt",
+      "description",
+      "id",
+      "issueType",
+      "orderId",
+      "orderNumber",
+      "orderStopId",
+      "photoUrl",
+      "repliedAt",
+      "status",
+      "updatedAt",
+    ]);
+  });
+
+  await t.test("2. the customer sees it on the order and in his own list", async () => {
+    const onOrder = await request(app).get(`/api/v1/orders/${orderId}/issues`).set(auth);
+    assert.equal(onOrder.status, 200, JSON.stringify(onOrder.body));
+    assert.equal(onOrder.body.issues.length, 1);
+    assert.equal(onOrder.body.issues[0].id, issueId);
+
+    const mine = await request(app).get("/api/v1/customer/issues").set(auth);
+    assert.equal(mine.status, 200, JSON.stringify(mine.body));
+    assert.ok(mine.body.issues.some((row: { id: number }) => row.id === issueId));
+  });
+
+  await t.test("3. another customer reaches neither the order nor the issue", async () => {
+    const other = await loginCustomer(`015${suffix}71`.slice(0, 11), "عميل تاني");
+    const otherAuth = { Authorization: `Bearer ${other.accessToken}` };
+
+    const onOrder = await request(app).get(`/api/v1/orders/${orderId}/issues`).set(otherAuth);
+    assert.equal(onOrder.status, 404);
+
+    const mine = await request(app).get("/api/v1/customer/issues").set(otherAuth);
+    assert.equal(mine.status, 200);
+    assert.deepEqual(mine.body.issues, []);
+  });
+
+  await t.test("4. the admin moves the status, and the reply carries its own date", async () => {
+    const moved = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "under_review" });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(moved.body.issue.status, "under_review");
+    assert.equal(moved.body.issue.repliedAt, null, "a status change is not an answer");
+
+    const answered = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "resolved", adminReply: "تم تعويضك بكوبون على الطلب القادم" });
+    assert.equal(answered.status, 200, JSON.stringify(answered.body));
+    assert.equal(answered.body.issue.status, "resolved");
+    assert.ok(answered.body.issue.repliedAt);
+
+    const seen = await request(app).get(`/api/v1/orders/${orderId}/issues`).set(auth);
+    const row = seen.body.issues.find((i: { id: number }) => i.id === issueId);
+    assert.equal(row.status, "resolved");
+    assert.equal(row.adminReply, "تم تعويضك بكوبون على الطلب القادم");
+    assert.ok(row.repliedAt);
+  });
+
+  await t.test("5. clearing the reply clears its date, and a customer cannot answer", async () => {
+    const cleared = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "rejected", adminReply: "" });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+    assert.equal(cleared.body.issue.adminReply, null);
+    assert.equal(cleared.body.issue.repliedAt, null);
+
+    const asCustomer = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}`)
+      .set(auth)
+      .send({ status: "resolved" });
+    assert.equal(asCustomer.status, 403);
+
+    const badStatus = await request(app)
+      .patch(`/api/v1/admin/issues/${issueId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ status: "closed" });
+    assert.equal(badStatus.status, 400);
+  });
+});
+
+test("Customer profile: name, a phone change in two steps, and closing the account", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const phone = `012${suffix}81`.slice(0, 11);
+  const cust = await loginCustomer(phone, "الاسم الأول");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  await t.test("1. the profile is his own, with his order count", async () => {
+    const res = await request(app).get("/api/v1/customer/me").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.customer.id, cust.user.id);
+    assert.equal(res.body.customer.name, "الاسم الأول");
+    assert.equal(res.body.customer.phone, phone);
+    assert.equal(res.body.customer.ordersCount, 0);
+    assert.equal(res.body.customer.unpaidDebtPiasters, 0);
+    assert.ok(res.body.customer.createdAt);
+  });
+
+  await t.test("2. the name can be changed, and a one-letter name is refused", async () => {
+    const patched = await request(app)
+      .patch("/api/v1/customer/me")
+      .set(auth)
+      .send({ name: "اسم تاني" });
+    assert.equal(patched.status, 200, JSON.stringify(patched.body));
+    assert.equal(patched.body.customer.name, "اسم تاني");
+
+    const short = await request(app).patch("/api/v1/customer/me").set(auth).send({ name: "x" });
+    assert.equal(short.status, 400);
+  });
+
+  await t.test("3. a login no longer renames the account", async () => {
+    const again = await loginCustomer(phone, "اسم من تطبيق قديم");
+    assert.equal(again.user.name, "اسم تاني");
+  });
+
+  const newPhone = `015${suffix}81`.slice(0, 11);
+
+  await t.test("4. the phone moves only when the new number answers the code", async () => {
+    const requested = await request(app)
+      .post("/api/v1/customer/me/phone/request")
+      .set(auth)
+      .send({ phone: newPhone });
+    assert.equal(requested.status, 200, JSON.stringify(requested.body));
+
+    const stillOld = await request(app).get("/api/v1/customer/me").set(auth);
+    assert.equal(
+      stillOld.body.customer.phone,
+      phone,
+      "the old number stays until the code is verified",
+    );
+
+    const wrong = await request(app)
+      .post("/api/v1/customer/me/phone/verify")
+      .set(auth)
+      .send({ phone: newPhone, code: "000000" });
+    assert.equal(wrong.status, 400);
+    assert.equal(wrong.body.error.code, "INVALID_OTP");
+
+    const code = getTestOtpForPhone(newPhone);
+    assert.ok(code, "the code is sent to the new number");
+    const verified = await request(app)
+      .post("/api/v1/customer/me/phone/verify")
+      .set(auth)
+      .send({ phone: newPhone, code });
+    assert.equal(verified.status, 200, JSON.stringify(verified.body));
+    assert.equal(verified.body.customer.phone, newPhone);
+
+    // The new number is the account now: signing in with it lands on the same customer.
+    const relogin = await loginCustomer(newPhone);
+    assert.equal(relogin.user.id, cust.user.id);
+  });
+
+  await t.test("5. a number already in use, or the same number, is refused", async () => {
+    const same = await request(app)
+      .post("/api/v1/customer/me/phone/request")
+      .set(auth)
+      .send({ phone: newPhone });
+    assert.equal(same.status, 400);
+    assert.equal(same.body.error.code, "PHONE_UNCHANGED");
+
+    const other = await loginCustomer(`015${suffix}82`.slice(0, 11), "عميل تالت");
+    const taken = await request(app)
+      .post("/api/v1/customer/me/phone/request")
+      .set(auth)
+      .send({ phone: other.user.phone });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.body.error.code, "PHONE_TAKEN");
+  });
+
+  await t.test("6. closing the account revokes the session and refuses the login", async () => {
+    const closed = await request(app).delete("/api/v1/customer/me").set(auth);
+    assert.equal(closed.status, 200, JSON.stringify(closed.body));
+
+    const afterClose = await request(app).get("/api/v1/customer/me").set(auth);
+    assert.equal(afterClose.status, 401, "the token it was closed with is dead");
+
+    await request(app).post("/api/v1/auth/customer/send-otp").send({ phone: newPhone });
+    const code = getTestOtpForPhone(newPhone);
+    assert.ok(code);
+    const login = await request(app)
+      .post("/api/v1/auth/customer/verify-otp")
+      .send({ phone: newPhone, code });
+    assert.equal(login.status, 403);
+    assert.equal(login.body.error.code, "ACCOUNT_INACTIVE");
+
+    const [row] = await db.select().from(users).where(eq(users.id, cust.user.id));
+    assert.equal(row.isActive, false, "the row is kept, not deleted");
+    assert.equal(row.phone, newPhone, "and it still carries the number the orders were made under");
   });
 });

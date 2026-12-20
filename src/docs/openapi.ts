@@ -129,6 +129,12 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
   addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products across stores", false);
+  addEndpoint("get", "/api/v1/customer/issues", "Customer", "Every complaint this customer raised, newest first, with the admin's answer", true);
+  addEndpoint("get", "/api/v1/customer/me", "Customer", "The customer's own profile, with his order count and outstanding debt", true);
+  addEndpoint("patch", "/api/v1/customer/me", "Customer", "Change the customer's name", true);
+  addEndpoint("post", "/api/v1/customer/me/phone/request", "Customer", "Send a code to a new phone number", true);
+  addEndpoint("post", "/api/v1/customer/me/phone/verify", "Customer", "Verify the code and move the account to the new number", true);
+  addEndpoint("delete", "/api/v1/customer/me", "Customer", "Close the account: deactivated, sessions revoked, login refused", true);
 
   // Cart
   addEndpoint("get", "/api/v1/cart", "Cart", "Preview multi-stop cart (up to 4 stores) with delivery fees & debt", true);
@@ -147,6 +153,7 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
   addEndpoint("post", "/api/v1/orders/{id}/rate", "Orders", "Rate store(s) and driver after delivery", true, rateOrderBody);
   addEndpoint("post", "/api/v1/orders/{id}/issues", "Orders", "Report missing/damaged/expired item with photo", true);
+  addEndpoint("get", "/api/v1/orders/{id}/issues", "Orders", "The complaints on one order, with the admin's answer", true);
 
   // Store
   addEndpoint("get", "/api/v1/store/me", "Store", "Get store profile & live open status", true);

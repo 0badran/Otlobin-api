@@ -40,6 +40,10 @@ export const orderIssues = pgTable("order_issues", {
   description: text("description").notNull(),
   photoUrl: text("photo_url"),
   status: varchar("status", { length: 30 }).notNull().default("open"),
+  /** What the admin told the customer, shown on the customer's own screen. */
+  adminReply: text("admin_reply"),
+  /** When that reply was written, so the customer can tell an answer from the original report. */
+  repliedAt: timestamp("replied_at", { withTimezone: true }),
   adminNote: text("admin_note"),
   resolvedByAdminId: integer("resolved_by_admin_id").references(() => users.id, {
     onDelete: "set null",

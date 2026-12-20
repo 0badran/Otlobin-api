@@ -497,14 +497,23 @@ adminOperationsRouter.patch(
   requireRoles(USER_ROLES.ADMIN),
   validate({ params: adminIdParam, body: updateIssueBody }),
   async (req, res) => {
-    const { status, adminNote } = req.body as z.infer<typeof updateIssueBody>;
+    const { status, adminNote, adminReply } = req.body as z.infer<typeof updateIssueBody>;
+    const now = new Date();
     const [updated] = await db
       .update(orderIssues)
       .set({
         status,
         adminNote: adminNote ?? null,
+        // A reply is stamped when it is written, not when the status changes, so the customer can
+        // tell when he was actually answered. Sending no reply leaves the old one where it is.
+        ...(adminReply !== undefined
+          ? {
+              adminReply: adminReply === "" ? null : adminReply,
+              repliedAt: adminReply === "" ? null : now,
+            }
+          : {}),
         resolvedByAdminId: req.user!.id,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(eq(orderIssues.id, Number(req.params.id)))
       .returning();
