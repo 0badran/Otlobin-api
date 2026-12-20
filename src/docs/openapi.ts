@@ -114,6 +114,11 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/auth/device-tokens", "Auth", "Register FCM device token", true, deviceTokenBody);
   addEndpoint("delete", "/api/v1/auth/device-tokens", "Auth", "Deactivate FCM device token", true);
 
+  // Notifications
+  addEndpoint("get", "/api/v1/notifications", "Notifications", "List the caller's notifications, newest first, cursor paginated", true);
+  addEndpoint("post", "/api/v1/notifications/{id}/read", "Notifications", "Mark one of the caller's notifications as read", true);
+  addEndpoint("post", "/api/v1/notifications/read-all", "Notifications", "Mark every unread notification of the caller as read", true);
+
   // Customer
   addEndpoint("get", "/api/v1/customer/delivery-areas", "Customer", "List Nabroh & village areas", false);
   addEndpoint("get", "/api/v1/customer/addresses", "Customer", "List customer addresses", true);

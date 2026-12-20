@@ -14,6 +14,7 @@ import { cartRouter } from "./modules/cart/cart.routes.ts";
 import { customerRouter } from "./modules/customer/index.ts";
 import { driverRouter } from "./modules/driver/driver.routes.ts";
 import { geoRouter } from "./modules/geo/index.ts";
+import { notificationsRouter } from "./modules/notifications/index.ts";
 import { ordersRouter } from "./modules/orders/index.ts";
 import { storeRouter } from "./modules/store/index.ts";
 import { logger } from "./services/notification.service.ts";
@@ -51,6 +52,7 @@ export function createApp() {
   app.use("/api/v1/customer", customerRouter);
   app.use("/api/v1/cart", cartRouter);
   app.use("/api/v1/orders", ordersRouter);
+  app.use("/api/v1/notifications", notificationsRouter);
   app.use("/api/v1/store", storeRouter);
   app.use("/api/v1/driver", driverRouter);
   app.use("/api/v1/shipping-company", shippingCompanyRouter);

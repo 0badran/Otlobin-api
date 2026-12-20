@@ -7,6 +7,7 @@ import { BRAND_NAME, PARENT_ORDER_STATUSES, USER_ROLES } from "../config/constan
 import { db } from "../db/index.ts";
 import {
   deviceTokens,
+  notifications,
   orderStops,
   parentOrders,
   stores,
@@ -178,6 +179,9 @@ export async function emitAndPushToUser(
     io.to(`user:${userId}`).emit(event, payload);
   }
   if (push) {
+    // A push is only seen once. The row keeps it in the person's list, so a notification that came
+    // in while the phone was off is still there to read later.
+    await db.insert(notifications).values({ userId, type: event, body: push.body });
     await sendPushToUsers({
       userIds: [userId],
       title: push.title,

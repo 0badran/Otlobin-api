@@ -8,3 +8,4 @@ export * from "./cart.ts";
 export * from "./orders.ts";
 export * from "./finance.ts";
 export * from "./support.ts";
+export * from "./notifications.ts";

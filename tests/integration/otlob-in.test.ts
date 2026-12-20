@@ -5291,3 +5291,139 @@ test("Customer order tracking: display status, timeline, driver name only and la
     assert.equal(await userCanAccessOrder(cust.user.id, USER_ROLES.CUSTOMER, 99999999), false);
   });
 });
+
+test("Notifications: every customer push is kept, paged newest first and marked read", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}51`.slice(0, 11), "عميل التنبيهات");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  await request(app).delete("/api/v1/cart").set("Authorization", `Bearer ${cust.accessToken}`);
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ variantId: bakeryVariantId, quantity: 1 });
+
+  const co = await request(app)
+    .post("/api/v1/orders/checkout")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+  const stopId = co.body.stops[0].id as number;
+
+  // Two pushes reach this customer on the way: the order was accepted, then delivered.
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/accept`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`);
+  await request(app)
+    .post(`/api/v1/shipping-company/orders/${orderId}/assign-driver`)
+    .set("Authorization", `Bearer ${fixtureCompanyToken}`)
+    .send({ driverId: driver1Id });
+  const arrive = await request(app)
+    .post(`/api/v1/driver/stops/${stopId}/arrive`)
+    .set("Authorization", `Bearer ${driver1Token}`)
+    .send({ lat: 31.189, lng: 31.301 });
+  await request(app)
+    .post(`/api/v1/store/stops/${stopId}/verify-pickup`)
+    .set("Authorization", `Bearer ${bakeryStaffToken}`)
+    .send({ code: arrive.body.pickupCode });
+  await request(app)
+    .post(`/api/v1/driver/orders/${orderId}/deliver`)
+    .set("Authorization", `Bearer ${driver1Token}`);
+
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  await t.test("1. the pushes are in the list, newest first, with the text that was sent", async () => {
+    const res = await request(app).get("/api/v1/notifications").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const items = res.body.notifications as Array<{
+      id: number;
+      type: string;
+      body: string;
+      createdAt: string;
+      readAt: string | null;
+    }>;
+    assert.ok(items.length >= 2, JSON.stringify(items));
+    assert.ok(items.some((item) => item.type === "order:status_changed"));
+    assert.ok(items.some((item) => item.type === "order:delivered"));
+    const delivered = items.find((item) => item.type === "order:delivered")!;
+    assert.ok(delivered.body.includes(co.body.order.orderNumber), "the text names the order");
+    assert.equal(delivered.readAt, null);
+    assert.deepEqual(Object.keys(delivered).sort(), ["body", "createdAt", "id", "readAt", "type"]);
+    const ids = items.map((item) => item.id);
+    assert.deepEqual(ids, [...ids].sort((a, b) => b - a), "newest first");
+    assert.ok(res.body.unreadCount >= 2);
+  });
+
+  await t.test("2. the cursor pages by id without repeating or skipping", async () => {
+    const first = await request(app).get("/api/v1/notifications?limit=1").set(auth);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.notifications.length, 1);
+    const firstId = first.body.notifications[0].id as number;
+    assert.equal(first.body.nextCursor, firstId);
+
+    const second = await request(app)
+      .get(`/api/v1/notifications?limit=1&cursor=${first.body.nextCursor}`)
+      .set(auth);
+    assert.equal(second.status, 200, JSON.stringify(second.body));
+    assert.equal(second.body.notifications.length, 1);
+    assert.ok(second.body.notifications[0].id < firstId);
+
+    const all = await request(app).get("/api/v1/notifications?limit=50").set(auth);
+    assert.equal(all.body.nextCursor, null, "a short page has nothing after it");
+  });
+
+  await t.test("3. only the owner can mark one read, and reading twice keeps the first stamp", async () => {
+    const list = await request(app).get("/api/v1/notifications?limit=1").set(auth);
+    const target = list.body.notifications[0] as { id: number };
+
+    const other = await loginCustomer(`015${suffix}51`.slice(0, 11), "عميل تاني");
+    const asOther = await request(app)
+      .post(`/api/v1/notifications/${target.id}/read`)
+      .set("Authorization", `Bearer ${other.accessToken}`);
+    assert.equal(asOther.status, 404);
+
+    const read = await request(app).post(`/api/v1/notifications/${target.id}/read`).set(auth);
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.ok(read.body.notification.readAt);
+
+    const again = await request(app).post(`/api/v1/notifications/${target.id}/read`).set(auth);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.notification.readAt, read.body.notification.readAt);
+
+    const missing = await request(app).post("/api/v1/notifications/99999999/read").set(auth);
+    assert.equal(missing.status, 404);
+  });
+
+  await t.test("4. mark-all-read clears the badge", async () => {
+    const res = await request(app).post("/api/v1/notifications/read-all").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.updated >= 1);
+
+    const after = await request(app).get("/api/v1/notifications").set(auth);
+    assert.equal(after.body.unreadCount, 0);
+    assert.ok(
+      (after.body.notifications as Array<{ readAt: string | null }>).every((n) => n.readAt !== null),
+    );
+  });
+
+  await t.test("5. another person's notifications stay out of this list", async () => {
+    const res = await request(app).get("/api/v1/notifications?limit=50").set(auth);
+    const types = (res.body.notifications as Array<{ type: string }>).map((n) => n.type);
+    // The driver was told about this same order; that push is his, not the customer's.
+    assert.equal(types.includes("driver:assigned_order"), false);
+    assert.equal(types.includes("store:new_stop"), false);
+  });
+});
