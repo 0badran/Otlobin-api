@@ -13,6 +13,7 @@ import {
   getCustomerOrderDetail,
 } from "./checkout.service.ts";
 import { getCustomerOrderTracking } from "./order-tracking.service.ts";
+import { reorderCustomerOrder } from "./reorder.service.ts";
 import { checkoutBody, listOrdersQuery, orderIdParam } from "./orders.schema.ts";
 
 export const ordersCoreRouter = Router();
@@ -65,6 +66,11 @@ ordersCoreRouter.get("/:id", validate({ params: orderIdParam }), async (req, res
 
 ordersCoreRouter.get("/:id/tracking", validate({ params: orderIdParam }), async (req, res) => {
   const result = await getCustomerOrderTracking(req.user!.id, Number(req.params.id));
+  res.json(result);
+});
+
+ordersCoreRouter.post("/:id/reorder", validate({ params: orderIdParam }), async (req, res) => {
+  const result = await reorderCustomerOrder(req.user!.id, Number(req.params.id));
   res.json(result);
 });
 

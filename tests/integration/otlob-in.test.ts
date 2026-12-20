@@ -6542,3 +6542,232 @@ test("Customer confirms receipt on a delivered order", async (t) => {
     assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
   });
 });
+
+test("Reorder: a past order goes back into the cart", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`012${suffix}75`.slice(0, 11), "عميل إعادة الطلب");
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const addrRes = await request(app).post("/api/v1/customer/addresses").set(auth).send({
+    areaId: nabrohAreaId,
+    label: "البيت",
+    street: "نبروه",
+    lat: 31.189,
+    lng: 31.301,
+    isDefault: true,
+  });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+
+  // A two-store past order, with a note on one line.
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set(auth)
+    .send({ variantId: bakeryVariantId, quantity: 2, notes: "بلا بلاستيك" });
+  await request(app)
+    .post("/api/v1/cart/items")
+    .set(auth)
+    .send({ variantId: milkVariantId, quantity: 1 });
+  const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+
+  const [bakeryVariant] = await db
+    .select()
+    .from(productVariants)
+    .where(eq(productVariants.id, bakeryVariantId));
+  assert.ok(bakeryVariant);
+  const [bakeryProduct] = await db
+    .select()
+    .from(products)
+    .where(eq(products.id, bakeryVariant.productId));
+  assert.ok(bakeryProduct);
+  const [bakeryStore] = await db.select().from(stores).where(eq(stores.id, bakeryStoreId));
+  assert.ok(bakeryStore);
+
+  const clearCart = async () => {
+    await request(app).delete("/api/v1/cart").set(auth);
+  };
+  const reorder = async () => request(app).post(`/api/v1/orders/${orderId}/reorder`).set(auth);
+  const cartLines = async () => {
+    const cart = await request(app).get("/api/v1/cart").set(auth);
+    assert.equal(cart.status, 200, JSON.stringify(cart.body));
+    return cart.body.cart.stores.flatMap(
+      (group: { items: Array<Record<string, unknown>> }) => group.items,
+    ) as Array<Record<string, unknown>>;
+  };
+
+  await t.test("1. the items land in the cart with their quantities and notes", async () => {
+    const res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.skipped, []);
+
+    const added = res.body.added as Array<Record<string, unknown>>;
+    assert.equal(added.length, 2);
+    assert.deepEqual(Object.keys(added[0]).sort(), [
+      "productId",
+      "productName",
+      "quantity",
+      "storeId",
+      "storeName",
+      "variantId",
+      "variantLabel",
+    ]);
+    const bakeryLine = added.find((line) => line.variantId === bakeryVariantId);
+    assert.ok(bakeryLine);
+    assert.equal(bakeryLine.quantity, 2);
+    assert.equal(bakeryLine.storeId, bakeryStoreId);
+    assert.equal(bakeryLine.productName, bakeryProduct.name);
+
+    const lines = await cartLines();
+    assert.equal(lines.length, 2);
+    const cartBakery = lines.find((line) => line.variantId === bakeryVariantId);
+    assert.equal(cartBakery?.quantity, 2);
+    assert.equal(cartBakery?.notes, "بلا بلاستيك");
+    assert.equal(res.body.cart.stopsCount, 2);
+  });
+
+  await t.test("2. a line that cannot be bought is skipped, the rest still land", async () => {
+    await clearCart();
+    await db
+      .update(productVariants)
+      .set({ isAvailable: false })
+      .where(eq(productVariants.id, bakeryVariantId));
+
+    const res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+
+    const skipped = res.body.skipped as Array<Record<string, unknown>>;
+    assert.equal(skipped.length, 1);
+    assert.deepEqual(Object.keys(skipped[0]).sort(), [
+      "message",
+      "productName",
+      "reason",
+      "storeId",
+      "storeName",
+      "variantId",
+      "variantLabel",
+    ]);
+    assert.equal(skipped[0].reason, "VARIANT_PAUSED");
+    assert.equal(skipped[0].storeName, bakeryStore.name);
+    assert.equal((res.body.added as unknown[]).length, 1, "the other store still came back");
+
+    const lines = await cartLines();
+    assert.deepEqual(
+      lines.map((line) => line.variantId),
+      [milkVariantId],
+    );
+
+    await db
+      .update(productVariants)
+      .set({ isAvailable: true })
+      .where(eq(productVariants.id, bakeryVariantId));
+  });
+
+  await t.test("3. an archived product, a closed store and an over-limit line are each named", async () => {
+    await clearCart();
+    await db
+      .update(products)
+      .set({ isArchived: true })
+      .where(eq(products.id, bakeryProduct.id));
+    let res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.skipped[0].reason, "PRODUCT_ARCHIVED");
+    await db
+      .update(products)
+      .set({ isArchived: false })
+      .where(eq(products.id, bakeryProduct.id));
+
+    await clearCart();
+    await db
+      .update(stores)
+      .set({ manualOverride: "force_closed" })
+      .where(eq(stores.id, bakeryStoreId));
+    res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.skipped[0].reason, "STORE_CLOSED");
+    await db
+      .update(stores)
+      .set({ manualOverride: "auto" })
+      .where(eq(stores.id, bakeryStoreId));
+
+    await clearCart();
+    const originalMax = bakeryProduct.maxQtyPerOrder;
+    await db.update(products).set({ maxQtyPerOrder: 1 }).where(eq(products.id, bakeryProduct.id));
+    res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const overLimit = (res.body.skipped as Array<Record<string, unknown>>).find(
+      (line) => line.variantId === bakeryVariantId,
+    );
+    assert.ok(overLimit);
+    assert.equal(overLimit.reason, "MAX_QTY_EXCEEDED");
+    assert.match(String(overLimit.message), /1/);
+    await db
+      .update(products)
+      .set({ maxQtyPerOrder: originalMax })
+      .where(eq(products.id, bakeryProduct.id));
+
+    // The limit was respected, not worked around: the cart never took the line.
+    const lines = await cartLines();
+    assert.equal(
+      lines.some((line) => line.variantId === bakeryVariantId),
+      false,
+    );
+  });
+
+  await t.test("4. the cart's own store limit still applies", async () => {
+    await clearCart();
+    await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: milkVariantId, quantity: 1 });
+    await request(app)
+      .patch("/api/v1/admin/settings")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ maxStoresPerOrder: 1 });
+
+    const res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const skipped = res.body.skipped as Array<Record<string, unknown>>;
+    assert.equal(skipped.length, 1);
+    assert.equal(skipped[0].reason, "MAX_STORES_EXCEEDED");
+    assert.equal(skipped[0].storeId, bakeryStoreId);
+
+    await request(app)
+      .patch("/api/v1/admin/settings")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ maxStoresPerOrder: 4 });
+  });
+
+  await t.test("5. a line whose item is gone is named from the order's own snapshot", async () => {
+    await clearCart();
+    const stopRows = await db
+      .select()
+      .from(orderStops)
+      .where(eq(orderStops.parentOrderId, orderId));
+    const bakeryStopId = stopRows.find((stop) => stop.storeId === bakeryStoreId)!.id;
+    await db
+      .update(orderItems)
+      .set({ variantId: null })
+      .where(
+        and(eq(orderItems.orderStopId, bakeryStopId), eq(orderItems.variantId, bakeryVariantId)),
+      );
+
+    const res = await reorder();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const gone = (res.body.skipped as Array<Record<string, unknown>>).find(
+      (line) => line.reason === "ITEM_REMOVED",
+    );
+    assert.ok(gone, JSON.stringify(res.body.skipped));
+    assert.equal(gone.productName, bakeryProduct.name);
+    assert.equal(gone.variantId, null);
+  });
+
+  await t.test("6. another customer's order is not found", async () => {
+    const other = await loginCustomer(`012${suffix}76`.slice(0, 11), "عميل تاني");
+    const res = await request(app)
+      .post(`/api/v1/orders/${orderId}/reorder`)
+      .set("Authorization", `Bearer ${other.accessToken}`);
+    assert.equal(res.status, 404, JSON.stringify(res.body));
+  });
+});
