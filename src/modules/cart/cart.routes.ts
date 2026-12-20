@@ -18,6 +18,7 @@ import {
   getOrCreateCustomerCart,
   getPlatformSettingsRow,
 } from "../../services/cart-pricing.service.ts";
+import { customerCartView } from "../../services/customer-view.service.ts";
 import { assertMaxQtyPerOrder, isCatalogItemAvailable } from "../../services/pricing.service.ts";
 import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
@@ -35,7 +36,7 @@ cartRouter.use(requireAuth, requireRoles(USER_ROLES.CUSTOMER));
 cartRouter.get("/", validate({ query: getCartQuery }), async (req, res) => {
   const { addressId } = req.validatedQuery as z.infer<typeof getCartQuery>;
   const preview = await buildCartPreview(db, req.user!.id, addressId);
-  res.json({ cart: preview });
+  res.json({ cart: customerCartView(preview) });
 });
 
 cartRouter.post("/items", validate({ body: addCartItemBody }), async (req, res) => {
@@ -121,7 +122,7 @@ cartRouter.post("/items", validate({ body: addCartItemBody }), async (req, res) 
     });
   }
 
-  res.status(200).json({ cart: await buildCartPreview(db, customerId) });
+  res.status(200).json({ cart: customerCartView(await buildCartPreview(db, customerId)) });
 });
 
 cartRouter.patch(
@@ -152,7 +153,7 @@ cartRouter.patch(
       })
       .where(eq(cartItems.id, itemId));
 
-    res.json({ cart: await buildCartPreview(db, req.user!.id) });
+    res.json({ cart: customerCartView(await buildCartPreview(db, req.user!.id)) });
   },
 );
 
@@ -167,7 +168,7 @@ cartRouter.delete("/items/:itemId", validate({ params: cartItemIdParam }), async
     .returning();
   if (deleted.length === 0) throw notFound("Cart item not found");
 
-  res.json({ cart: await buildCartPreview(db, req.user!.id) });
+  res.json({ cart: customerCartView(await buildCartPreview(db, req.user!.id)) });
 });
 
 cartRouter.delete("/", async (req, res) => {
@@ -175,5 +176,5 @@ cartRouter.delete("/", async (req, res) => {
   if (cart) {
     await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
   }
-  res.json({ cart: await buildCartPreview(db, req.user!.id) });
+  res.json({ cart: customerCartView(await buildCartPreview(db, req.user!.id)) });
 });

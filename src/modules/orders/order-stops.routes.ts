@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { notifyCustomerItemDecisionResolved } from "../../services/notification.service.ts";
-import { getCustomerDisplayStatus } from "../../services/order-lifecycle.service.ts";
+import { customerOrderView } from "../../services/customer-view.service.ts";
 import { resolveItemDecision } from "../../services/substitution.service.ts";
 import { cancelCustomerOrderStop } from "./checkout.service.ts";
 import {
@@ -41,7 +41,7 @@ orderStopsRouter.post(
     });
 
     res.json({
-      order: { ...result.order, displayStatus: getCustomerDisplayStatus(result.order.status) },
+      order: customerOrderView(result.order),
       decision: { action: result.action, itemName: result.itemName },
     });
   },
@@ -60,6 +60,6 @@ orderStopsRouter.post(
       Number(req.params.id),
       Number(req.params.stopId),
     );
-    res.json({ order });
+    res.json({ order: customerOrderView(order) });
   },
 );

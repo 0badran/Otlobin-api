@@ -47,6 +47,7 @@ import {
   getTestOtpForPhone,
 } from "../../src/services/notification.service.ts";
 import { hashOtp } from "../../src/services/otp.service.ts";
+import { buildCartPreview } from "../../src/services/cart-pricing.service.ts";
 import { userCanAccessOrder } from "../../src/realtime/socket.ts";
 
 const app = createApp();
@@ -176,6 +177,74 @@ async function loginCustomer(phone: string, name?: string) {
     refreshToken: string;
     user: { id: number; phone: string; unpaidDebtPiasters: number };
   };
+}
+
+/**
+ * The platform's own numbers are no longer on a customer response, so a test that checks them reads
+ * the row itself.
+ */
+/**
+ * Field names that belong to the platform, the stores or the delivery side, and never to the customer.
+ * A customer response is checked against this list at every depth rather than field by field, so a
+ * spread that creeps back in fails a test instead of shipping.
+ */
+const INTERNAL_FIELDS = [
+  "commissionPiasters",
+  "commissionRateBps",
+  "commissionRateBpsSnapshot",
+  "driverPayStorePiasters",
+  "totalDriverPayStoresPiasters",
+  "totalPlatformCommissionPiasters",
+  "customerId",
+  "driverId",
+  "driverAssignedAt",
+  "driverNoPickupNotifiedAt",
+  "selfCancelLockedAt",
+  "collectionConfirmedAt",
+  "collectionConfirmedBy",
+  "slaDeadlineAt",
+  "storeViewedAt",
+  "reminder1mSentAt",
+  "reminder3mSentAt",
+  "replacementAttempt",
+  "isOutOfGeofence",
+  "arrivalDistanceMeters",
+  "cancelReasonCode",
+  "customerResolutionPending",
+];
+
+function collectKeys(value: unknown, into: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectKeys(item, into);
+    }
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      into.add(key);
+      collectKeys(child, into);
+    }
+  }
+}
+
+function assertNoInternalFields(body: unknown, label: string): void {
+  const keys = new Set<string>();
+  collectKeys(body, keys);
+  const leaked = INTERNAL_FIELDS.filter((field) => keys.has(field));
+  assert.deepEqual(leaked, [], `${label} still hands over ${leaked.join(", ")}`);
+}
+
+async function orderRowById(orderId: number) {
+  const [row] = await db.select().from(parentOrders).where(eq(parentOrders.id, orderId));
+  assert.ok(row, `order ${orderId} should exist`);
+  return row;
+}
+
+async function stopRowById(stopId: number) {
+  const [row] = await db.select().from(orderStops).where(eq(orderStops.id, stopId));
+  assert.ok(row, `stop ${stopId} should exist`);
+  return row;
 }
 
 before(async () => {
@@ -602,8 +671,15 @@ test("Cart limits, mixed 10%/5% commission, Village 40+10 delivery fee, and Admi
   assert.equal(cartRes.body.cart.stopsCount, 4);
   assert.equal(cartRes.body.cart.subtotalPiasters, 14500);
   assert.equal(cartRes.body.cart.deliveryFeeBreakdown.totalDeliveryFeePiasters, 7000);
-  assert.equal(cartRes.body.cart.totalPlatformCommissionPiasters, 1250);
-  assert.equal(cartRes.body.cart.totalDriverPayStoresPiasters, 13250);
+  // The math still holds, checked on the preview the service builds; the customer's copy of the cart
+  // no longer carries the platform's cut or the store's payout.
+  const preview = await buildCartPreview(db, cust.user.id);
+  assert.equal(preview.totalPlatformCommissionPiasters, 1250);
+  assert.equal(preview.totalDriverPayStoresPiasters, 13250);
+  assert.equal(cartRes.body.cart.totalPlatformCommissionPiasters, undefined);
+  assert.equal(cartRes.body.cart.totalDriverPayStoresPiasters, undefined);
+  assert.equal(cartRes.body.cart.stores[0].commissionPiasters, undefined);
+  assert.equal(cartRes.body.cart.stores[0].items[0].commissionPiasters, undefined);
 
   // Admin enables minOrder=200 EGP temporarily -> checkout blocked -> then disables it
   await request(app)
@@ -940,7 +1016,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     return res.body as {
       order: Record<string, unknown> & { status: string; stopsCount: number; totalCustomerDuePiasters: number };
       pendingItemDecisions: Array<{ substitutionId: number; options: string[] }>;
-      stops: Array<{ id: number; storeId: number; status: string; replacementAttempt: number; subtotalPiasters: number; cancelReasonCode: string | null }>;
+      stops: Array<{ id: number; storeId: number; status: string; subtotalPiasters: number }>;
     };
   };
 
@@ -982,11 +1058,11 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     const detail = await orderDetail(order.orderId, order.token);
     const rejected = detail.stops.find((stop) => stop.id === order.stops[0].id)!;
     assert.equal(rejected.status, "rejected");
-    assert.equal(rejected.cancelReasonCode, "store_rejected");
+    assert.equal((await stopRowById(rejected.id)).cancelReasonCode, "store_rejected");
     const replacement = detail.stops.find((stop) => stop.storeId === samePrice.storeId)!;
     assert.ok(replacement, "the same-price store took the stop over");
     assert.equal(replacement.status, "awaiting_store");
-    assert.equal(replacement.replacementAttempt, 1);
+    assert.equal((await stopRowById(replacement.id)).replacementAttempt, 1);
     assert.equal(replacement.subtotalPiasters, 1000);
 
     const accepted = await accept(replacement.id, samePrice.token);
@@ -1340,7 +1416,7 @@ test("Store response flow: answers, replacement, shortage preferences, item wind
     const detail = await orderDetail(order.orderId, order.token);
     const timedOut = detail.stops.find((stop) => stop.id === order.stops[0].id)!;
     assert.equal(timedOut.status, "rejected");
-    assert.equal(timedOut.cancelReasonCode, "store_rejected");
+    assert.equal((await stopRowById(timedOut.id)).cancelReasonCode, "store_rejected");
     const replacement = detail.stops.find((stop) => stop.storeId === samePrice.storeId);
     assert.ok(replacement, "the same-price store was found without asking anyone");
     assert.equal(detail.order.status, "awaiting_stores");
@@ -2248,7 +2324,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
       .set("Authorization", `Bearer ${bakeryStaffToken}`)
       .send({ code: arr.body.pickupCode });
 
-    return { orderId, stopId, stop: co.body.stops[0] as { id: number; driverPayStorePiasters: number } };
+    return { orderId, stopId };
   }
 
   // Case 1 & 2 & 5 & 7: unpaid failed delivery -> return OTP verified
@@ -2344,7 +2420,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
         ),
       );
     assert.equal(reversals.length, 1);
-    assert.equal(reversals[0].amountPiasters, -unpaid.stop.driverPayStorePiasters);
+    assert.equal(reversals[0].amountPiasters, -(await stopRowById(unpaid.stopId)).driverPayStorePiasters);
     assert.equal(reversals[0].accountScope, "store");
     assert.equal(reversals[0].commissionClaimId, null);
   });
@@ -2491,7 +2567,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     assert.ok(item);
     assert.equal(item.reason, "customer_refused");
     assert.equal(item.status, "returned");
-    assert.equal(item.returnedAmountPiasters, unpaid.stop.driverPayStorePiasters);
+    assert.equal(item.returnedAmountPiasters, (await stopRowById(unpaid.stopId)).driverPayStorePiasters);
     assert.ok(item.returnedAt);
     assert.equal(item.store.id, bakeryStoreId);
     assert.ok(item.driver?.id);
@@ -2627,7 +2703,7 @@ test("Return ledger integrity, returns endpoints & backfill script", async (t) =
     const afterApply1 = await db.select().from(financialLedger);
     assert.equal(afterApply1.length, 1);
     assert.equal(afterApply1[0].entryType, LEDGER_ENTRY_TYPES.STORE_PAYOUT_REVERSED);
-    assert.equal(afterApply1[0].amountPiasters, -unpaid.stop.driverPayStorePiasters);
+    assert.equal(afterApply1[0].amountPiasters, -(await stopRowById(unpaid.stopId)).driverPayStorePiasters);
     assert.equal(afterApply1[0].accountScope, "store");
     assert.equal(afterApply1[0].commissionClaimId, null);
     assert.equal(afterApply1[0].createdAt.toISOString(), legacyCreatedAt.toISOString());
@@ -2802,7 +2878,10 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
     assert.equal(onBoard.areaNameAr, "مدينة نبروه");
     assert.equal(onBoard.storesCount, 1);
     // What the company pays the stores, not what the customer pays.
-    assert.equal(onBoard.storePayPiasters, checkout.body.order.totalDriverPayStoresPiasters);
+    assert.equal(
+      onBoard.storePayPiasters,
+      (await orderRowById(orderId)).totalDriverPayStoresPiasters,
+    );
     assert.ok(onBoard.storePayPiasters < checkout.body.order.totalCustomerDuePiasters);
     assert.equal(onBoard.stops, undefined);
     assert.equal(onBoard.deliveryFeePiasters, undefined);
@@ -3175,7 +3254,10 @@ test("Shipping company: admin creation, driver ownership, assignment, collection
     assert.equal(row.areaNameAr, "مدينة نبروه");
     assert.equal(row.storesCount, 1);
     assert.equal(row.customerTotalPiasters, checkout.body.order.totalCustomerDuePiasters);
-    assert.equal(row.commissionPiasters, checkout.body.order.totalPlatformCommissionPiasters);
+    assert.equal(
+      row.commissionPiasters,
+      (await orderRowById(checkout.body.order.id)).totalPlatformCommissionPiasters,
+    );
 
     // Every status is reachable, cancelled included, and the filters narrow rather than widen.
     const byStatus = await request(app)
@@ -5425,5 +5507,115 @@ test("Notifications: every customer push is kept, paged newest first and marked 
     // The driver was told about this same order; that push is his, not the customer's.
     assert.equal(types.includes("driver:assigned_order"), false);
     assert.equal(types.includes("store:new_stop"), false);
+  });
+});
+
+test("The customer app is handed no platform internals on cart, checkout, list, detail, tracking or cancel", async (t) => {
+  const suffix = String(Date.now()).slice(-6);
+  const cust = await loginCustomer(`015${suffix}61`.slice(0, 11), "عميل الحقول");
+  const addrRes = await request(app)
+    .post("/api/v1/customer/addresses")
+    .set("Authorization", `Bearer ${cust.accessToken}`)
+    .send({
+      areaId: nabrohAreaId,
+      label: "البيت",
+      street: "نبروه",
+      lat: 31.189,
+      lng: 31.301,
+      isDefault: true,
+    });
+  assert.equal(addrRes.status, 201, JSON.stringify(addrRes.body));
+  const addressId = addrRes.body.address.id as number;
+  const auth = { Authorization: `Bearer ${cust.accessToken}` };
+
+  const fillCart = async () => {
+    await request(app).delete("/api/v1/cart").set(auth);
+    const add = await request(app)
+      .post("/api/v1/cart/items")
+      .set(auth)
+      .send({ variantId: bakeryVariantId, quantity: 2 });
+    assert.equal(add.status, 200, JSON.stringify(add.body));
+  };
+
+  await fillCart();
+
+  await t.test("1. the cart keeps what the customer pays and drops the platform's cut", async () => {
+    const res = await request(app).get("/api/v1/cart").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assertNoInternalFields(res.body, "GET /cart");
+    const cart = res.body.cart;
+    assert.ok(cart.cartId);
+    assert.equal(cart.stopsCount, 1);
+    assert.ok(cart.subtotalPiasters > 0);
+    assert.ok(cart.totalCustomerDuePiasters > 0);
+    assert.ok(cart.deliveryFeeBreakdown.totalDeliveryFeePiasters >= 0);
+    assert.equal(cart.stores[0].storeName.length > 0, true);
+    assert.equal(cart.stores[0].items[0].quantity, 2);
+    assert.ok(cart.stores[0].items[0].totalPricePiasters > 0);
+  });
+
+  const co = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+  assert.equal(co.status, 201, JSON.stringify(co.body));
+  const orderId = co.body.order.id as number;
+  const stopId = co.body.stops[0].id as number;
+
+  await t.test("2. checkout answers with the order the customer placed", async () => {
+    assertNoInternalFields(co.body, "POST /orders/checkout");
+    assert.equal(co.body.order.id, orderId);
+    assert.ok(co.body.order.orderNumber);
+    assert.equal(co.body.order.displayStatus, "awaiting_stores");
+    assert.ok(co.body.order.totalCustomerDuePiasters > 0);
+    assert.ok(co.body.order.estimatedDeliveryAt);
+    assert.equal(co.body.order.addressSnapshot.street, "نبروه");
+    assert.equal(co.body.stops[0].id, stopId);
+    assert.ok(co.body.stops[0].stopCode);
+    assert.ok(co.body.stops[0].subtotalPiasters > 0);
+  });
+
+  await t.test("3. the order list carries no platform numbers", async () => {
+    const res = await request(app).get("/api/v1/orders").set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assertNoInternalFields(res.body, "GET /orders");
+    const mine = res.body.orders.find((o: { id: number }) => o.id === orderId);
+    assert.ok(mine);
+    assert.equal(mine.displayStatus, "awaiting_stores");
+  });
+
+  await t.test("4. the detail keeps the decision, the address and the prices, and nothing else", async () => {
+    const res = await request(app).get(`/api/v1/orders/${orderId}`).set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assertNoInternalFields(res.body, "GET /orders/:id");
+    assert.equal(res.body.order.canSelfCancel, true);
+    assert.equal(res.body.order.addressSnapshot.street, "نبروه");
+    assert.ok(Array.isArray(res.body.pendingItemDecisions));
+    assert.equal(res.body.stops[0].canCancel, true);
+    assert.equal(res.body.stops[0].storeName.length > 0, true);
+    assert.equal(res.body.stops[0].items.length, 1);
+    assert.equal(res.body.stops[0].items[0].quantity, 2);
+    assert.ok(res.body.stops[0].items[0].totalPricePiasters > 0);
+    assert.equal(typeof res.body.stops[0].items[0].productNameSnapshot, "string");
+  });
+
+  await t.test("5. tracking stays clean", async () => {
+    const res = await request(app).get(`/api/v1/orders/${orderId}/tracking`).set(auth);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assertNoInternalFields(res.body, "GET /orders/:id/tracking");
+  });
+
+  await t.test("6. cancelling answers with the same customer view", async () => {
+    const stopCancel = await request(app).post(`/api/v1/orders/${orderId}/stops/${stopId}/cancel`).set(auth);
+    assert.equal(stopCancel.status, 200, JSON.stringify(stopCancel.body));
+    assertNoInternalFields(stopCancel.body, "POST /orders/:id/stops/:stopId/cancel");
+
+    await fillCart();
+    const second = await request(app).post("/api/v1/orders/checkout").set(auth).send({ addressId });
+    assert.equal(second.status, 201, JSON.stringify(second.body));
+    const cancel = await request(app)
+      .post(`/api/v1/orders/${second.body.order.id}/cancel`)
+      .set(auth)
+      .send({ reason: "غيّرت رأيي" });
+    assert.equal(cancel.status, 200, JSON.stringify(cancel.body));
+    assertNoInternalFields(cancel.body, "POST /orders/:id/cancel");
+    assert.equal(cancel.body.order.displayStatus, "cancelled");
   });
 });

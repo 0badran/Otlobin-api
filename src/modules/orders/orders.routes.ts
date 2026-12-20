@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db } from "../../db/index.ts";
 import { parentOrders } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { getCustomerDisplayStatus } from "../../services/order-lifecycle.service.ts";
+import { customerOrderView } from "../../services/customer-view.service.ts";
 import {
   cancelCustomerOrder,
   checkoutCustomerOrder,
@@ -29,12 +29,7 @@ ordersCoreRouter.get("/", async (req, res) => {
     .orderBy(desc(parentOrders.createdAt))
     .limit(30);
 
-  res.json({
-    orders: rows.map((o) => ({
-      ...o,
-      displayStatus: getCustomerDisplayStatus(o.status),
-    })),
-  });
+  res.json({ orders: rows.map((order) => customerOrderView(order)) });
 });
 
 ordersCoreRouter.get("/:id", validate({ params: orderIdParam }), async (req, res) => {
@@ -51,5 +46,5 @@ ordersCoreRouter.post("/:id/cancel", validate({ params: orderIdParam }), async (
   const reason =
     typeof req.body?.reason === "string" ? req.body.reason.slice(0, 300) : "Cancelled by customer";
   const cancelledOrder = await cancelCustomerOrder(req.user!.id, Number(req.params.id), reason);
-  res.json({ order: cancelledOrder });
+  res.json({ order: customerOrderView(cancelledOrder) });
 });

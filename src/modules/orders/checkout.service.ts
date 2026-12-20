@@ -27,6 +27,11 @@ import {
 } from "../../db/schema/index.ts";
 import { buildCartPreview, getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import {
+  customerItemView,
+  customerOrderView,
+  customerStopView,
+} from "../../services/customer-view.service.ts";
+import {
   emitAndPushToStore,
   emitAndPushToUser,
   notifyStoreNewStop,
@@ -217,11 +222,8 @@ export async function checkoutCustomerOrder(
   }
 
   return {
-    order: {
-      ...created.parentOrder,
-      displayStatus: getCustomerDisplayStatus(created.parentOrder.status),
-    },
-    stops: created.stops,
+    order: customerOrderView(created.parentOrder),
+    stops: created.stops.map(customerStopView),
   };
 }
 
@@ -256,8 +258,7 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
 
   return {
     order: {
-      ...order,
-      displayStatus: getCustomerDisplayStatus(order.status),
+      ...customerOrderView(order),
       canSelfCancel: isOrderSelfCancellable(order),
     },
     /**
@@ -279,14 +280,14 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       };
     }),
     stops: stopRows.map((s) => ({
-      ...s.stop,
+      ...customerStopView(s.stop),
       storeName: s.storeName,
       categoryId: s.categoryId,
       canCancel:
         !(GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(s.stop.status) &&
         !isStopDropped(s.stop.status) &&
         !NON_CANCELLABLE_PARENT_STATUSES.has(order.status),
-      items: items.filter((i) => i.orderStopId === s.stop.id),
+      items: items.filter((i) => i.orderStopId === s.stop.id).map(customerItemView),
     })),
   };
 }
