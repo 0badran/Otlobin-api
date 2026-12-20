@@ -64,7 +64,6 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 | `npm run db:generate` | `drizzle-kit generate` | Generate Drizzle SQL migrations from `src/db/schema/index.ts` |
 | `npm run db:migrate` | `drizzle-kit migrate` | Apply migrations from `./drizzle` |
 | `npm run db:seed` | `node --env-file=.env src/db/seed.ts` | Seed starter database records |
-| `npm test` | `NODE_ENV=test UPLOAD_DIR=/tmp/otlob-in-test-uploads node --env-file=.env --test tests/**/*.test.ts` | Run unit and integration tests |
 
 ## Environment Variables
 
@@ -122,9 +121,6 @@ Initialized alongside the HTTP server in `src/server.ts` (`src/realtime/socket.t
 │   ├── realtime/          # Socket.IO authentication & room management
 │   ├── services/          # Business logic (pricing, checkout, lifecycle, tokens, FCM, Open Food Facts, images)
 │   └── utils/             # Error helpers, order code & validation utilities
-├── tests/
-│   ├── integration/       # End-to-end API integration tests
-│   └── unit/              # Service unit tests
 ├── drizzle.config.ts
 ├── package.json
 └── tsconfig.json
