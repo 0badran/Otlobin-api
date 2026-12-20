@@ -35,7 +35,6 @@ export function createApp() {
   app.use(
     pinoHttp({
       logger,
-      autoLogging: env.NODE_ENV !== "test",
     }),
   );
 
