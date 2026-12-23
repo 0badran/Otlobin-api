@@ -34,3 +34,10 @@ export function notFound(message = "Resource not found", code = "NOT_FOUND"): Ap
 export function conflict(message: string, code = "CONFLICT", details?: unknown): AppError {
   return new AppError(409, code, message, details);
 }
+
+export function serviceUnavailable(
+  message = "Service temporarily unavailable",
+  code = "SERVICE_UNAVAILABLE",
+): AppError {
+  return new AppError(503, code, message);
+}

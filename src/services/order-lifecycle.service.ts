@@ -263,7 +263,16 @@ export async function syncParentOrderTotalsAndState(
       cancelReason: nextCancelReason,
       estimatedDeliveryAt:
         activeStops.length > 0
-          ? new Date(now.getTime() + computeEstimatedDeliveryMinutes(activeStops.length) * 60 * 1000)
+          ? new Date(
+              now.getTime() +
+                computeEstimatedDeliveryMinutes(
+                  activeStops.length,
+                  settings.baseDeliveryMinutes,
+                  settings.extraStopDeliveryMinutes,
+                ) *
+                  60 *
+                  1000,
+            )
           : order.estimatedDeliveryAt,
       updatedAt: now,
     })

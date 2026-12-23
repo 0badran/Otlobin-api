@@ -30,6 +30,7 @@ import {
   importMasterBody,
   masterProductBody,
   mergeMasterBody,
+  productFeaturedBody,
   rejectMasterBody,
   patchMasterBody,
   promoteMasterBody,
@@ -529,5 +530,92 @@ adminCatalogRouter.post(
     });
 
     res.status(201).json(promoted);
+  },
+);
+
+adminCatalogRouter.get(
+  "/products/featured",
+  requireRoles(USER_ROLES.ADMIN),
+  async (_req, res) => {
+    const rows = await db
+      .select({ product: products, store: stores })
+      .from(products)
+      .innerJoin(stores, eq(products.storeId, stores.id))
+      .where(and(eq(products.isFeatured, true), eq(products.isArchived, false)))
+      .orderBy(asc(products.featuredSortOrder), desc(products.updatedAt));
+
+    const prodIds = rows.map((r) => r.product.id);
+    const images =
+      prodIds.length > 0
+        ? await db
+            .select()
+            .from(productImages)
+            .where(inArray(productImages.productId, prodIds))
+            .orderBy(asc(productImages.sortOrder), asc(productImages.id))
+        : [];
+    const variants =
+      prodIds.length > 0
+        ? await db
+            .select()
+            .from(productVariants)
+            .where(
+              and(inArray(productVariants.productId, prodIds), eq(productVariants.isArchived, false)),
+            )
+            .orderBy(asc(productVariants.sortOrder), asc(productVariants.id))
+        : [];
+
+    const firstImageByProd = new Map<number, string>();
+    for (const img of images) {
+      if (!firstImageByProd.has(img.productId)) firstImageByProd.set(img.productId, img.imageUrl);
+    }
+    const firstVariantByProd = new Map<number, (typeof variants)[number]>();
+    for (const v of variants) {
+      if (!firstVariantByProd.has(v.productId)) firstVariantByProd.set(v.productId, v);
+    }
+
+    res.json({
+      products: rows.map((r) => {
+        const v = firstVariantByProd.get(r.product.id);
+        return {
+          productId: r.product.id,
+          name: r.product.name,
+          storeId: r.store.id,
+          storeName: r.store.name,
+          isAvailable: r.product.isAvailable,
+          isFeatured: r.product.isFeatured,
+          featuredSortOrder: r.product.featuredSortOrder,
+          featuredLabel: r.product.featuredLabel,
+          imageUrl: firstImageByProd.get(r.product.id) ?? null,
+          variantLabel: v?.label ?? null,
+          pricePiasters: v?.pricePiasters ?? null,
+        };
+      }),
+    });
+  },
+);
+
+adminCatalogRouter.patch(
+  "/products/:id/featured",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: productFeaturedBody }),
+  async (req, res) => {
+    const productId = Number(req.params.id);
+    const body = req.body as z.infer<typeof productFeaturedBody>;
+
+    const [updated] = await db
+      .update(products)
+      .set({
+        isFeatured: body.isFeatured,
+        ...(body.featuredSortOrder !== undefined
+          ? { featuredSortOrder: body.featuredSortOrder }
+          : {}),
+        ...(body.featuredLabel !== undefined ? { featuredLabel: body.featuredLabel } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(products.id, productId), eq(products.isArchived, false)))
+      .returning();
+    if (!updated) throw notFound("Product not found");
+
+    res.json({ product: updated });
   },
 );

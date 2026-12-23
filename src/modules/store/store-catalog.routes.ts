@@ -32,6 +32,11 @@ import {
 
 export const storeCatalogRouter = Router();
 
+function stripProductCommission<T extends { commissionBpsOverride: number | null }>(product: T) {
+  const { commissionBpsOverride: _commission, ...safeProduct } = product;
+  return safeProduct;
+}
+
 interface CategoryWarning {
   code: "CATEGORY_MISMATCH";
   message: string;
@@ -202,7 +207,7 @@ storeCatalogRouter.get("/products", async (req, res) => {
 
   res.json({
     products: rows.map((p) => ({
-      ...p,
+      ...stripProductCommission(p),
       variants: variants.filter((v) => v.productId === p.id),
       images: images.filter((i) => i.productId === p.id),
     })),
@@ -285,9 +290,10 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
     return { product: created, variants: insertedVariants, masterCategoryId };
   });
 
-  const { masterCategoryId, ...created } = result;
+  const { masterCategoryId, product: createdProduct, ...rest } = result;
   res.status(201).json({
-    ...created,
+    ...rest,
+    product: stripProductCommission(createdProduct),
     categoryWarning:
       masterCategoryId === null ? null : buildCategoryWarning(masterCategoryId, store.categoryId),
   });
@@ -345,7 +351,7 @@ storeCatalogRouter.patch(
       .where(eq(products.id, productId))
       .returning();
 
-    res.json({ product: updated });
+    res.json({ product: stripProductCommission(updated) });
   },
 );
 
@@ -363,7 +369,7 @@ storeCatalogRouter.patch(
       .where(and(eq(products.id, productId), eq(products.storeId, storeId), eq(products.isArchived, false)))
       .returning();
     if (!updated) throw notFound("Product not found");
-    res.json({ product: updated });
+    res.json({ product: stripProductCommission(updated) });
   },
 );
 
@@ -411,7 +417,7 @@ storeCatalogRouter.get("/products/archived", async (req, res) => {
 
   res.json({
     products: rows.map((p) => ({
-      ...p,
+      ...stripProductCommission(p),
       variants: variants.filter((v) => v.productId === p.id),
       images: images.filter((i) => i.productId === p.id),
     })),
@@ -444,7 +450,7 @@ storeCatalogRouter.post(
       .returning();
     if (!restored) throw notFound("Archived product not found", "ARCHIVED_PRODUCT_NOT_FOUND");
 
-    res.json({ product: restored });
+    res.json({ product: stripProductCommission(restored) });
   },
 );
 

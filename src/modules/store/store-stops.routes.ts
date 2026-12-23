@@ -57,6 +57,27 @@ import {
 
 export const storeStopsRouter = Router();
 
+function stripStopCommission<T extends { commissionPiasters: number }>(stop: T) {
+  const { commissionPiasters: _commission, ...safeStop } = stop;
+  return safeStop;
+}
+
+function stripItemCommission<
+  T extends { commissionPiasters: number; commissionRateBpsSnapshot: number },
+>(item: T) {
+  const {
+    commissionPiasters: _commission,
+    commissionRateBpsSnapshot: _rate,
+    ...safeItem
+  } = item;
+  return safeItem;
+}
+
+function stripOrderCommission<T extends { totalPlatformCommissionPiasters: number }>(order: T) {
+  const { totalPlatformCommissionPiasters: _commission, ...safeOrder } = order;
+  return safeOrder;
+}
+
 async function lockOwnedStoreStop(tx: DbTransaction, stopId: number, storeId: number) {
   const [stop] = await tx
     .select()
@@ -96,10 +117,10 @@ storeStopsRouter.get("/stops", async (req, res) => {
     stops: stops.map((s) => {
       const driver = s.parentOrder.driverId ? driverMap.get(s.parentOrder.driverId) : null;
       return {
-        ...s.stop,
+        ...stripStopCommission(s.stop),
         orderNumber: s.parentOrder.orderNumber,
         parentStatus: s.parentOrder.status,
-        items: items.filter((i) => i.orderStopId === s.stop.id),
+        items: items.filter((i) => i.orderStopId === s.stop.id).map(stripItemCommission),
         driverStatus: s.parentOrder.driverId
           ? {
               assigned: true,
@@ -193,7 +214,12 @@ storeStopsRouter.get(
         .from(parentOrders)
         .where(eq(parentOrders.id, row.parentOrderId));
       const items = await tx.select().from(orderItems).where(eq(orderItems.orderStopId, stopId));
-      return { ...row, storeViewedAt: row.storeViewedAt ?? new Date(), parentOrder: parent, items };
+      return {
+        ...stripStopCommission(row),
+        storeViewedAt: row.storeViewedAt ?? new Date(),
+        parentOrder: parent ? stripOrderCommission(parent) : null,
+        items: items.map(stripItemCommission),
+      };
     });
 
     res.json({ stop });
@@ -318,7 +344,7 @@ storeStopsRouter.post(
       );
     }
 
-    res.json({ order: outcome.sync.order });
+    res.json({ order: stripOrderCommission(outcome.sync.order) });
   },
 );
 
@@ -438,7 +464,7 @@ storeStopsRouter.post(
       await notifyOrderAvailableForDispatch(outcome.sync.order);
     }
 
-    res.json({ order: outcome.sync.order });
+    res.json({ order: stripOrderCommission(outcome.sync.order) });
   },
 );
 
@@ -490,7 +516,10 @@ storeStopsRouter.post(
     });
 
     await announceStopRejection(rejection);
-    res.json({ order: rejection.order, replaced: rejection.replacement !== null });
+    res.json({
+      order: stripOrderCommission(rejection.order),
+      replaced: rejection.replacement !== null,
+    });
   },
 );
 
@@ -551,7 +580,7 @@ storeStopsRouter.post(
       });
     }
 
-    res.json({ order: outcome.order });
+    res.json({ order: stripOrderCommission(outcome.order) });
   },
 );
 
@@ -654,7 +683,7 @@ storeStopsRouter.post(
       });
     }
 
-    res.json({ order: result.parent, allPickedUp: result.allPickedUp });
+    res.json({ order: stripOrderCommission(result.parent), allPickedUp: result.allPickedUp });
   },
 );
 
@@ -765,7 +794,10 @@ storeStopsRouter.post(
       return { stopId, updatedParent };
     });
 
-    res.json(result);
+    res.json({
+      stopId: result.stopId,
+      updatedParent: result.updatedParent ? stripOrderCommission(result.updatedParent) : null,
+    });
   },
 );
 
@@ -789,8 +821,6 @@ storeStopsRouter.get("/stats", async (req, res) => {
     .select({
       completedStops: sql<number>`count(*) filter (where ${orderStops.status} = 'picked_up' and ${parentOrders.status} = 'delivered')::int`,
       grossSalesPiasters: sql<number>`coalesce(sum(${orderStops.subtotalPiasters}) filter (where ${parentOrders.status} = 'delivered'), 0)::int`,
-      totalCommissionPiasters: sql<number>`coalesce(sum(${orderStops.commissionPiasters}) filter (where ${parentOrders.status} = 'delivered'), 0)::int`,
-      netCashReceivedPiasters: sql<number>`coalesce(sum(${orderStops.driverPayStorePiasters}) filter (where ${parentOrders.status} = 'delivered'), 0)::int`,
       returnedStops: sql<number>`count(*) filter (where ${orderStops.status} = 'returned')::int`,
     })
     .from(orderStops)

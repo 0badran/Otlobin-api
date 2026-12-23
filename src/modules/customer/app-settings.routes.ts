@@ -18,5 +18,7 @@ appSettingsRouter.get("/app-settings", async (_req, res) => {
     termsUrl: settings.termsUrl,
     minOrderEnabled: settings.minOrderEnabled,
     minOrderAmountPiasters: settings.minOrderAmountPiasters,
+    baseDeliveryMinutes: settings.baseDeliveryMinutes,
+    extraStopDeliveryMinutes: settings.extraStopDeliveryMinutes,
   });
 });

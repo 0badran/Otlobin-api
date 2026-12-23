@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  doublePrecision,
   index,
   integer,
   pgTable,
@@ -36,6 +37,9 @@ export const platformSettings = pgTable("platform_settings", {
   geofenceHardMeters: integer("geofence_hard_meters").notNull().default(3000),
   autoBanFailedCodThreshold: integer("auto_ban_failed_cod_threshold").notNull().default(2),
   showDeliveryFeeBeforeCart: boolean("show_delivery_fee_before_cart").notNull().default(false),
+  baseDeliveryMinutes: integer("base_delivery_minutes").notNull().default(25),
+  extraStopDeliveryMinutes: integer("extra_stop_delivery_minutes").notNull().default(12),
+  maxStoreDistanceKm: doublePrecision("max_store_distance_km"),
   /** Days an archived store product is kept before the purge removes it for good. */
   archivedProductRetentionDays: integer("archived_product_retention_days").notNull().default(30),
   /**

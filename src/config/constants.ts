@@ -7,9 +7,13 @@ export const USER_ROLES = {
 } as const;
 export type UserRole = (typeof USER_ROLES)[keyof typeof USER_ROLES];
 
+export const MULTI_DEVICE_ROLES: ReadonlySet<UserRole> = new Set([
+  USER_ROLES.STORE_USER,
+  USER_ROLES.SHIPPING_COMPANY,
+]);
+
 export const STORE_STAFF_ROLES = {
   OWNER: "owner",
-  STAFF: "staff",
 } as const;
 export type StoreStaffRole = (typeof STORE_STAFF_ROLES)[keyof typeof STORE_STAFF_ROLES];
 

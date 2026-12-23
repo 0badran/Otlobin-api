@@ -181,6 +181,12 @@ export async function checkoutCustomerOrder(
       if (!addrRow || !addrRow.area.isActive || !addrRow.zone.isActive) {
         throw badRequest("Invalid or inactive delivery address", "INVALID_ADDRESS");
       }
+      if (!addrRow.address.phone) {
+        throw badRequest(
+          "A phone number is required on the delivery address",
+          "ADDRESS_PHONE_REQUIRED",
+        );
+      }
 
       const preview = await buildCartPreview(tx, customerId, addressId);
       if (preview.stores.length === 0) throw badRequest("Cart is empty", "EMPTY_CART");
@@ -241,6 +247,8 @@ export async function checkoutCustomerOrder(
             floor: addrRow.address.floor,
             apartment: addrRow.address.apartment,
             landmark: addrRow.address.landmark,
+            phone: addrRow.address.phone,
+            secondaryPhone: addrRow.address.secondaryPhone,
             lat: addrRow.address.lat,
             lng: addrRow.address.lng,
           },

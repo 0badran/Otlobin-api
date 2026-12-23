@@ -1,9 +1,14 @@
 import crypto from "node:crypto";
+import { env } from "../config/env.ts";
 
 /**
  * Generates a cryptographically random numeric OTP of the requested length (4 or 6 digits).
+ * In development, 6-digit email OTPs use the fixed test code "123456".
  */
 export function generateNumericOtp(digits: 4 | 6): string {
+  if (env.NODE_ENV === "development" && digits === 6) {
+    return "123456";
+  }
   const max = 10 ** digits;
   return crypto.randomInt(0, max).toString().padStart(digits, "0");
 }

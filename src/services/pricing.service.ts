@@ -130,8 +130,12 @@ export function assertMaxQtyPerOrder(
 /**
  * Estimates total delivery time in minutes based on active stops count.
  */
-export function computeEstimatedDeliveryMinutes(stopsCount: number): number {
-  return stopsCount > 0 ? 25 + Math.max(0, stopsCount - 1) * 12 : 0;
+export function computeEstimatedDeliveryMinutes(
+  stopsCount: number,
+  baseMinutes: number = 25,
+  extraStopMinutes: number = 12,
+): number {
+  return stopsCount > 0 ? baseMinutes + Math.max(0, stopsCount - 1) * extraStopMinutes : 0;
 }
 
 /**

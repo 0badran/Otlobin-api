@@ -330,7 +330,11 @@ export async function buildCartPreview(
     totalCustomerDuePiasters,
     totalDriverPayStoresPiasters,
     totalPlatformCommissionPiasters,
-    estimatedMinutes: computeEstimatedDeliveryMinutes(stopsCount),
+    estimatedMinutes: computeEstimatedDeliveryMinutes(
+      stopsCount,
+      settings.baseDeliveryMinutes,
+      settings.extraStopDeliveryMinutes,
+    ),
     minOrderCheck: {
       enabled: settings.minOrderEnabled,
       minAmountPiasters: settings.minOrderAmountPiasters,

@@ -236,7 +236,14 @@ driverRouter.get("/orders/active", async (req, res) => {
         ...rest,
         pickupProgress: { pickedUpStops, totalStops: activeStops.length },
         addressSnapshot: customerUnlocked ? addressSnapshot : null,
-        customer: customerUnlocked && customer ? { name: customer.name, phone: customer.phone } : null,
+        customer:
+          customerUnlocked && customer
+            ? {
+                name: customer.name,
+                phone: addressSnapshot?.phone ?? customer.phone,
+                secondaryPhone: addressSnapshot?.secondaryPhone ?? null,
+              }
+            : null,
         stops: orderStops,
       };
     }),

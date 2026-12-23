@@ -27,6 +27,8 @@ export interface AddressSnapshot {
   floor?: string | null;
   apartment?: string | null;
   landmark?: string | null;
+  phone: string;
+  secondaryPhone?: string | null;
   lat: number;
   lng: number;
 }

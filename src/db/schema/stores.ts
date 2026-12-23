@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   doublePrecision,
   integer,
   pgTable,
@@ -31,6 +33,7 @@ export const stores = pgTable("stores", {
     .references(() => storeCategories.id, { onDelete: "restrict" }),
   name: varchar("name", { length: 160 }).notNull(),
   logoUrl: text("logo_url"),
+  coverUrl: text("cover_url"),
   phone: varchar("phone", { length: 20 }).notNull(),
   addressText: varchar("address_text", { length: 255 }).notNull(),
   lat: doublePrecision("lat").notNull(),
@@ -65,7 +68,11 @@ export const storeUsers = pgTable(
     staffRole: varchar("staff_role", { length: 30 }).notNull().default("owner"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex("store_users_user_store_idx").on(table.userId, table.storeId)],
+  (table) => [
+    uniqueIndex("store_users_user_store_idx").on(table.userId, table.storeId),
+    uniqueIndex("store_users_store_id_idx").on(table.storeId),
+    check("store_users_owner_only_check", sql`${table.staffRole} = 'owner'`),
+  ],
 );
 
 export const storeWorkingHours = pgTable(

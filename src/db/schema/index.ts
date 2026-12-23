@@ -9,3 +9,4 @@ export * from "./orders.ts";
 export * from "./finance.ts";
 export * from "./support.ts";
 export * from "./notifications.ts";
+export * from "./banners.ts";

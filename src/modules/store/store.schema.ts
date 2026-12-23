@@ -7,13 +7,7 @@ import {
   UNIT_TYPES,
 } from "../../config/constants.ts";
 import { forbidden } from "../../utils/errors.ts";
-import {
-  cairoDateSchema,
-  egyptPhoneSchema,
-  idParamSchema,
-  passwordSchema,
-  unitTypeSchema,
-} from "../../utils/validation.ts";
+import { cairoDateSchema, idParamSchema, unitTypeSchema } from "../../utils/validation.ts";
 
 export function getStoreId(req: Express.Request): number {
   if (!req.user?.storeId) {
@@ -42,12 +36,6 @@ export const workingHoursBody = z.object({
     )
     .min(1)
     .max(7),
-});
-
-export const createStaffBody = z.object({
-  name: z.string().trim().min(2).max(120),
-  phone: egyptPhoneSchema,
-  password: passwordSchema,
 });
 
 export const subCategoryBody = z.object({

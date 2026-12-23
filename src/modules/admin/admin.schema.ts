@@ -40,6 +40,9 @@ export const settingsPatchBody = z.object({
   geofenceHardMeters: z.number().int().min(200).max(20000).optional(),
   autoBanFailedCodThreshold: z.number().int().min(1).max(10).optional(),
   showDeliveryFeeBeforeCart: z.boolean().optional(),
+  baseDeliveryMinutes: z.number().int().min(1).max(300).optional(),
+  extraStopDeliveryMinutes: z.number().int().min(0).max(180).optional(),
+  maxStoreDistanceKm: z.number().positive().max(500).nullable().optional(),
   archivedProductRetentionDays: z.number().int().min(1).max(365).optional(),
   supportPhone: z.string().trim().max(20).nullable().optional(),
   supportWhatsapp: z.string().trim().max(20).nullable().optional(),
@@ -158,6 +161,17 @@ export const updateStoreAdminBody = z.object({
 
 export const productCommissionBody = z.object({
   commissionBpsOverride: z.number().int().min(0).max(5000).nullable(),
+});
+
+export const bannerPatchBody = z.object({
+  sortOrder: z.number().int().optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const productFeaturedBody = z.object({
+  isFeatured: z.boolean(),
+  featuredSortOrder: z.number().int().optional(),
+  featuredLabel: z.string().trim().min(1).max(60).nullable().optional(),
 });
 
 export const reassignDriverBody = z.object({ newDriverId: z.number().int().positive() });

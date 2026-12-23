@@ -8,12 +8,14 @@ import { BRAND_NAME } from "../config/constants.ts";
 import {
   areaBody,
   banCustomerBody,
+  bannerPatchBody,
   categoryBody,
   codBlockBody,
   createStoreBody,
   importMasterBody,
   masterProductBody,
   productCommissionBody,
+  productFeaturedBody,
   promoteMasterBody,
   reassignDriverBody,
   rejectClaimBody,
@@ -23,7 +25,10 @@ import {
   zoneBody,
 } from "../modules/admin/admin.schema.ts";
 import {
+  appleLoginBody,
   deviceTokenBody,
+  googleLoginBody,
+  logoutAllBody,
   refreshBody,
   sendOtpBody,
   staffLoginBody,
@@ -44,7 +49,6 @@ import {
 import {
   acceptStopBody,
   createProductBody,
-  createStaffBody,
   otpBody,
   reasonBody,
   shortageBody,
@@ -106,11 +110,14 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/health", "System", "Health check", false);
 
   // Auth
-  addEndpoint("post", "/api/v1/auth/customer/send-otp", "Auth", "Send customer 6-digit OTP", false, sendOtpBody);
-  addEndpoint("post", "/api/v1/auth/customer/verify-otp", "Auth", "Verify customer OTP and receive JWT tokens", false, verifyOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/send-otp", "Auth", "Send customer 6-digit OTP to email", false, sendOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/verify-otp", "Auth", "Verify customer email OTP and receive JWT tokens", false, verifyOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/google", "Auth", "Sign in or register customer with Google ID token", false, googleLoginBody);
+  addEndpoint("post", "/api/v1/auth/customer/apple", "Auth", "Sign in or register customer with Apple identity token (shown on Apple devices by frontend)", false, appleLoginBody);
   addEndpoint("post", "/api/v1/auth/staff/login", "Auth", "Staff login (store, driver, shipping manager, admin)", false, staffLoginBody);
   addEndpoint("post", "/api/v1/auth/refresh", "Auth", "Refresh access token", false, refreshBody);
-  addEndpoint("post", "/api/v1/auth/logout", "Auth", "Revoke all sessions", true);
+  addEndpoint("post", "/api/v1/auth/logout", "Auth", "Log out from the current session only", true);
+  addEndpoint("post", "/api/v1/auth/logout-all", "Auth", "Log out from all other devices using password (store & shipping company only)", true, logoutAllBody);
   addEndpoint("post", "/api/v1/auth/device-tokens", "Auth", "Register FCM device token", true, deviceTokenBody);
   addEndpoint("delete", "/api/v1/auth/device-tokens", "Auth", "Deactivate FCM device token", true);
 
@@ -125,18 +132,21 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/customer/addresses", "Customer", "Create customer address", true, addressBody);
   addEndpoint("patch", "/api/v1/customer/addresses/{id}", "Customer", "Update customer address", true, addressPatchBody);
   addEndpoint("delete", "/api/v1/customer/addresses/{id}", "Customer", "Delete customer address", true);
+  addEndpoint("get", "/api/v1/customer/banners", "Customer", "List active image-only home banners ordered by sortOrder", false);
   addEndpoint("get", "/api/v1/customer/categories", "Customer", "List active dynamic categories", false);
-  addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link and the minimum order, readable without signing in", false);
-  addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores", false);
+  addEndpoint("get", "/api/v1/customer/home", "Customer", "Unified public home feed: banners, categories, nearby stores, featured products & delivery time", false);
+  addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link, minimum order and delivery time settings, readable without signing in", false);
+  addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores (supports optional lat/lng sorting by distance)", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
-  addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products across stores", false);
+  addEndpoint("get", "/api/v1/customer/products/featured", "Customer", "List admin-curated featured products with image, variantLabel & featuredLabel", false);
+  addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products by name across stores", false);
   addEndpoint("get", "/api/v1/customer/products/{id}", "Customer", "One product: images, variants at their final prices, availability and its store", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}", "Customer", "One store: phone, address, the week's working hours, open state and delivery estimate", false);
   addEndpoint("get", "/api/v1/customer/issues", "Customer", "Every complaint this customer raised, newest first, with the admin's answer", true);
   addEndpoint("get", "/api/v1/customer/me", "Customer", "The customer's own profile, with his order count and outstanding debt", true);
   addEndpoint("patch", "/api/v1/customer/me", "Customer", "Change the customer's name", true);
-  addEndpoint("post", "/api/v1/customer/me/phone/request", "Customer", "Send a code to a new phone number", true);
-  addEndpoint("post", "/api/v1/customer/me/phone/verify", "Customer", "Verify the code and move the account to the new number", true);
+  addEndpoint("post", "/api/v1/customer/me/email/request", "Customer", "Send a verification code to a new email address", true);
+  addEndpoint("post", "/api/v1/customer/me/email/verify", "Customer", "Verify the code and move the account to the new email address", true);
   addEndpoint("delete", "/api/v1/customer/me", "Customer", "Close the account: deactivated, sessions revoked, login refused", true);
 
   // Cart
@@ -164,8 +174,6 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/store/me", "Store", "Get store profile & live open status", true);
   addEndpoint("patch", "/api/v1/store/status", "Store", "Toggle manual open/closed override", true, statusBody);
   addEndpoint("put", "/api/v1/store/working-hours", "Store", "Configure weekly working hours (Africa/Cairo)", true, workingHoursBody);
-  addEndpoint("get", "/api/v1/store/staff", "Store", "List store staff members", true);
-  addEndpoint("post", "/api/v1/store/staff", "Store", "Create store staff member (owner only)", true, createStaffBody);
   addEndpoint("get", "/api/v1/store/sub-categories", "Store", "List store sub-categories", true);
   addEndpoint("post", "/api/v1/store/sub-categories", "Store", "Create store sub-category", true, subCategoryBody);
   addEndpoint("get", "/api/v1/store/catalog/barcode/{barcode}", "Store", "Lookup barcode across store -> master catalog -> Open Food Facts", true);
@@ -186,7 +194,7 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-pickup", "Store", "Verify 4-digit pickup OTP & lock customer cancel", true, otpBody);
   addEndpoint("post", "/api/v1/store/stops/{stopId}/verify-return", "Store", "Verify 4-digit return OTP & record store cash refund", true, otpBody);
   addEndpoint("get", "/api/v1/store/returns", "Store", "List store returning and returned stops", true);
-  addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, commission & rating stats", true);
+  addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, orders & rating stats", true);
 
   // Driver
   addEndpoint("post", "/api/v1/driver/location", "Driver", "Update live driver GPS coordinates", true, driverLocationBody);
@@ -226,6 +234,11 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/admin/categories", "Admin", "List all categories", true);
   addEndpoint("post", "/api/v1/admin/categories", "Admin", "Create new category", true, categoryBody);
   addEndpoint("patch", "/api/v1/admin/categories/{id}", "Admin", "Update category", true, categoryBody.partial());
+  addEndpoint("get", "/api/v1/admin/banners", "Admin", "List all banners", true);
+  addEndpoint("post", "/api/v1/admin/banners", "Admin", "Upload a new image-only banner (compressed WebP, max 5MB)", true);
+  addEndpoint("patch", "/api/v1/admin/banners/{id}", "Admin", "Update banner sortOrder or active flag", true, bannerPatchBody);
+  addEndpoint("post", "/api/v1/admin/banners/{id}/image", "Admin", "Replace banner image and delete the old file", true);
+  addEndpoint("delete", "/api/v1/admin/banners/{id}", "Admin", "Delete banner and its stored image file", true);
   addEndpoint("get", "/api/v1/admin/delivery-zones", "Admin", "List delivery zones & village areas", true);
   addEndpoint("post", "/api/v1/admin/delivery-zones", "Admin", "Create delivery zone group", true, zoneBody);
   addEndpoint("patch", "/api/v1/admin/delivery-zones/{id}", "Admin", "Update delivery zone group fee", true, zoneBody.partial());
@@ -236,8 +249,12 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/admin/master-products/{id}/approve", "Admin", "Approve Open Food Facts draft", true);
   addEndpoint("post", "/api/v1/admin/master-products/import", "Admin", "Bulk import master catalog items", true, importMasterBody);
   addEndpoint("post", "/api/v1/admin/products/{id}/promote-to-master", "Admin", "Promote custom store product to master catalog", true, promoteMasterBody);
+  addEndpoint("get", "/api/v1/admin/products/featured", "Admin", "List currently featured products", true);
+  addEndpoint("patch", "/api/v1/admin/products/{id}/featured", "Admin", "Toggle featured status, sortOrder or featuredLabel on a product", true, productFeaturedBody);
   addEndpoint("post", "/api/v1/admin/stores", "Admin", "Create store & owner user", true, createStoreBody);
   addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store or set commission override", true, updateStoreAdminBody);
+  addEndpoint("post", "/api/v1/admin/stores/{id}/cover", "Admin", "Upload or replace store cover background image (compressed WebP, max 5MB)", true);
+  addEndpoint("delete", "/api/v1/admin/stores/{id}/cover", "Admin", "Remove store cover background image and delete the stored file", true);
   addEndpoint("patch", "/api/v1/admin/products/{id}/commission", "Admin", "Set product commission override", true, productCommissionBody);
   addEndpoint("post", "/api/v1/admin/orders/{id}/reassign-driver", "Admin", "Reassign driver & revoke old pickup OTPs", true, reassignDriverBody);
   addEndpoint("get", "/api/v1/admin/commission/claims", "Admin", "Shipping company commission claims awaiting review", true);

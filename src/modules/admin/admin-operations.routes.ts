@@ -22,8 +22,10 @@ import {
   users,
 } from "../../db/schema/index.ts";
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
+import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
+import { deleteUploadedFile, saveCompressedImage } from "../../services/image.service.ts";
 import { emitAndPushToUser, notifyDriverAssigned } from "../../services/notification.service.ts";
 import { listStoreReliability } from "../../services/store-reliability.service.ts";
 import { orderAreaLabel } from "../../utils/order-area.ts";
@@ -117,6 +119,70 @@ adminOperationsRouter.patch(
       .where(eq(stores.id, Number(req.params.id)))
       .returning();
     if (!updated) throw notFound("Store not found");
+    res.json({ store: updated });
+  },
+);
+
+adminOperationsRouter.post(
+  "/stores/:id/cover",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  imageUpload.single("cover"),
+  async (req, res) => {
+    if (!req.file) {
+      throw badRequest("No cover image uploaded", "MISSING_FILE");
+    }
+
+    const storeId = Number(req.params.id);
+    const [existing] = await db
+      .select({ id: stores.id, coverUrl: stores.coverUrl })
+      .from(stores)
+      .where(eq(stores.id, storeId));
+    if (!existing) throw notFound("Store not found");
+
+    const coverUrl = await saveCompressedImage(req.file.buffer, "stores");
+    let updated;
+    try {
+      [updated] = await db
+        .update(stores)
+        .set({ coverUrl, updatedAt: new Date() })
+        .where(eq(stores.id, storeId))
+        .returning();
+    } catch (err) {
+      await deleteUploadedFile(coverUrl);
+      throw err;
+    }
+
+    if (existing.coverUrl && existing.coverUrl !== coverUrl) {
+      await deleteUploadedFile(existing.coverUrl);
+    }
+
+    res.json({ store: updated });
+  },
+);
+
+adminOperationsRouter.delete(
+  "/stores/:id/cover",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const storeId = Number(req.params.id);
+    const [existing] = await db
+      .select({ id: stores.id, coverUrl: stores.coverUrl })
+      .from(stores)
+      .where(eq(stores.id, storeId));
+    if (!existing) throw notFound("Store not found");
+
+    const [updated] = await db
+      .update(stores)
+      .set({ coverUrl: null, updatedAt: new Date() })
+      .where(eq(stores.id, storeId))
+      .returning();
+
+    if (existing.coverUrl) {
+      await deleteUploadedFile(existing.coverUrl);
+    }
+
     res.json({ store: updated });
   },
 );

@@ -1,10 +1,10 @@
 import { Server as HttpServer } from "node:http";
 import { Server as SocketIOServer, type Socket } from "socket.io";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { getCorsOrigin } from "../config/env.ts";
 import { USER_ROLES, type UserRole } from "../config/constants.ts";
 import { db } from "../db/index.ts";
-import { orderStops, parentOrders, storeUsers, users } from "../db/schema/index.ts";
+import { orderStops, parentOrders, refreshTokens, storeUsers, users } from "../db/schema/index.ts";
 import { checkUserSessionStatus, extractBearerToken } from "../services/token.service.ts";
 
 let ioInstance: SocketIOServer | null = null;
@@ -13,6 +13,7 @@ export interface SocketAuthPayload {
   userId: number;
   role: UserRole;
   tokenVersion: number;
+  sid: number;
 }
 
 export type VerifyAccessTokenFn = (token: string) => Promise<SocketAuthPayload>;
@@ -50,8 +51,25 @@ export function initSocketServer(
         return;
       }
 
+      const [session] = await db
+        .select({ id: refreshTokens.id })
+        .from(refreshTokens)
+        .where(
+          and(
+            eq(refreshTokens.id, payload.sid),
+            eq(refreshTokens.userId, user.id),
+            isNull(refreshTokens.revokedAt),
+            gt(refreshTokens.expiresAt, new Date()),
+          ),
+        );
+      if (!session) {
+        next(new Error("UNAUTHORIZED"));
+        return;
+      }
+
       socket.data.userId = user.id;
       socket.data.role = user.role;
+      socket.data.sid = payload.sid;
       next();
     } catch {
       next(new Error("UNAUTHORIZED"));
@@ -61,8 +79,10 @@ export function initSocketServer(
   io.on("connection", async (socket: Socket) => {
     const userId = socket.data.userId as number;
     const role = socket.data.role as UserRole;
+    const sid = socket.data.sid as number;
 
     await socket.join(`user:${userId}`);
+    await socket.join(`session:${sid}`);
 
     if (role === USER_ROLES.DRIVER) {
     }
@@ -175,4 +195,24 @@ export function disconnectUserSockets(userId: number): void {
     return;
   }
   ioInstance.in(`user:${userId}`).disconnectSockets(true);
+}
+
+/**
+ * Disconnects sockets belonging to a single session without affecting other devices.
+ */
+export function disconnectSessionSockets(sessionId: number): void {
+  if (!ioInstance) {
+    return;
+  }
+  ioInstance.in(`session:${sessionId}`).disconnectSockets(true);
+}
+
+/**
+ * Disconnects all sockets for a user except the specified active session.
+ */
+export function disconnectUserSocketsExcept(userId: number, keepSessionId: number): void {
+  if (!ioInstance) {
+    return;
+  }
+  ioInstance.in(`user:${userId}`).except(`session:${keepSessionId}`).disconnectSockets(true);
 }

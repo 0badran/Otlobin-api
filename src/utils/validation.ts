@@ -84,6 +84,13 @@ export const egyptPhoneSchema = z
   .trim()
   .regex(/^01[0125]\d{8}$/, "Invalid Egyptian mobile number");
 
+export const emailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.email("Invalid email address"))
+  .refine((val) => val.length <= 160, "Email must be at most 160 characters");
+
 export const passwordSchema = z.string().min(6).max(100);
 
 const GOVERNORATE_CODES = EGYPT_GOVERNORATES.map((governorate) => governorate.code) as [

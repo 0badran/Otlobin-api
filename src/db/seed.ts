@@ -39,7 +39,7 @@ export async function seedDatabase(): Promise<void> {
       geofenceSoftMeters: 200,
       geofenceHardMeters: 3000,
       autoBanFailedCodThreshold: 2,
-      showDeliveryFeeBeforeCart: false,
+      showDeliveryFeeBeforeCart: true,
     })
     .onConflictDoNothing({ target: platformSettings.id });
 
@@ -54,11 +54,11 @@ export async function seedDatabase(): Promise<void> {
       })
       .returning();
 
-    const [villagesZone] = await db
+    const [outsideZone] = await db
       .insert(deliveryZones)
       .values({
-        nameAr: "القرى المجاورة (افتراضي)",
-        nameEn: "Nearby Villages (Default)",
+        nameAr: "خارج مدينة نبروه (القرى التابعة للمدينة)",
+        nameEn: "Outside Nabroh City",
         baseDeliveryFeePiasters: 4000,
       })
       .returning();
@@ -70,9 +70,9 @@ export async function seedDatabase(): Promise<void> {
         nameEn: "Nabroh City",
       },
       {
-        deliveryZoneId: villagesZone.id,
-        nameAr: "القرى المجاورة",
-        nameEn: "Nearby Villages",
+        deliveryZoneId: outsideZone.id,
+        nameAr: "خارج مدينة نبروه (القرى التابعة للمدينة)",
+        nameEn: "Outside Nabroh City",
       },
     ]);
   }

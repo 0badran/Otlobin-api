@@ -27,6 +27,9 @@ export const products = pgTable("products", {
   barcode: varchar("barcode", { length: 64 }),
   isAvailable: boolean("is_available").notNull().default(true),
   isArchived: boolean("is_archived").notNull().default(false),
+  isFeatured: boolean("is_featured").notNull().default(false),
+  featuredSortOrder: integer("featured_sort_order").notNull().default(0),
+  featuredLabel: varchar("featured_label", { length: 60 }),
   /**
    * When the store archived this product. The purge clock runs from here, not from updatedAt, so a
    * later edit cannot keep a removed product alive.

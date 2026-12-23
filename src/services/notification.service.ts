@@ -51,13 +51,6 @@ export interface PushNotificationInput {
 }
 
 /**
- * Sends SMS/WhatsApp OTP via local console adapter in development (swap with provider in production).
- */
-export async function sendLoginOtp(phone: string, code: string): Promise<void> {
-  logger.info({ phone, code, brand: BRAND_NAME }, "[OTP Adapter] Customer login OTP issued");
-}
-
-/**
  * Sends FCM push notifications to all active devices of the given user IDs,
  * falling back cleanly to structured console logging when Firebase env keys are absent.
  */

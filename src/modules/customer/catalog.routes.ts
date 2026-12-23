@@ -1,8 +1,9 @@
-import { and, asc, desc, eq, ilike, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../../db/index.ts";
 import {
+  banners,
   productImages,
   products,
   productVariants,
@@ -12,33 +13,61 @@ import {
   storeWorkingHours,
 } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
+import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
+import { haversineDistanceMeters } from "../../services/geo.service.ts";
 import { computeEstimatedDeliveryMinutes, getVariantNetPrice } from "../../services/pricing.service.ts";
 import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
 import { notFound } from "../../utils/errors.ts";
 import {
   customerIdParam,
   globalSearchQuery,
+  homeQuery,
   listStoresQuery,
   storeProductsQuery,
 } from "./customer.schema.ts";
 
 export const catalogRouter = Router();
 
-catalogRouter.get("/categories", async (_req, res) => {
-  const categories = await db
-    .select()
+async function listActiveBanners() {
+  return db
+    .select({
+      id: banners.id,
+      imageUrl: banners.imageUrl,
+      sortOrder: banners.sortOrder,
+    })
+    .from(banners)
+    .where(eq(banners.isActive, true))
+    .orderBy(asc(banners.sortOrder), asc(banners.id));
+}
+
+async function listActiveCategories() {
+  return db
+    .select({
+      id: storeCategories.id,
+      slug: storeCategories.slug,
+      nameAr: storeCategories.nameAr,
+      nameEn: storeCategories.nameEn,
+      iconUrl: storeCategories.iconUrl,
+      allowMultiStop: storeCategories.allowMultiStop,
+      sortOrder: storeCategories.sortOrder,
+    })
     .from(storeCategories)
     .where(eq(storeCategories.isActive, true))
     .orderBy(asc(storeCategories.sortOrder), asc(storeCategories.id));
-  res.json({ categories });
-});
+}
 
-// Store listing (delivery fees deliberately excluded)
-catalogRouter.get("/stores", validate({ query: listStoresQuery }), async (req, res) => {
-  const query = req.validatedQuery as z.infer<typeof listStoresQuery>;
+async function listCustomerStores(options: {
+  categoryId?: number;
+  search?: string;
+  openOnly?: boolean;
+  lat?: number;
+  lng?: number;
+  limit?: number;
+  maxStoreDistanceKm: number | null;
+}) {
   const conditions = [eq(stores.isApproved, true), eq(storeCategories.isActive, true)];
-  if (query.categoryId) conditions.push(eq(stores.categoryId, query.categoryId));
-  if (query.search) conditions.push(ilike(stores.name, `%${query.search}%`));
+  if (options.categoryId) conditions.push(eq(stores.categoryId, options.categoryId));
+  if (options.search) conditions.push(ilike(stores.name, `%${options.search}%`));
 
   const rows = await db
     .select({ store: stores, category: storeCategories })
@@ -52,21 +81,174 @@ catalogRouter.get("/stores", validate({ query: listStoresQuery }), async (req, r
     rows.map((r) => r.store),
   );
 
+  const hasCoords = options.lat !== undefined && options.lng !== undefined;
   let result = rows.map((r) => ({
     id: r.store.id,
     name: r.store.name,
     logoUrl: r.store.logoUrl,
+    coverUrl: r.store.coverUrl,
     addressText: r.store.addressText,
     categoryId: r.category.id,
     categoryNameAr: r.category.nameAr,
     isOpen: openMap.get(r.store.id) ?? false,
     ratingAvg: r.store.ratingAvg,
     ratingCount: r.store.ratingCount,
+    distanceMeters: hasCoords
+      ? haversineDistanceMeters(options.lat!, options.lng!, r.store.lat, r.store.lng)
+      : null,
   }));
 
-  if (query.openOnly) {
+  if (options.openOnly) {
     result = result.filter((s) => s.isOpen);
   }
+
+  if (hasCoords) {
+    if (options.maxStoreDistanceKm !== null) {
+      const maxMeters = options.maxStoreDistanceKm * 1000;
+      result = result.filter((s) => s.distanceMeters !== null && s.distanceMeters <= maxMeters);
+    }
+    result.sort((a, b) => {
+      const distDiff = (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity);
+      if (distDiff !== 0) return distDiff;
+      if (b.ratingAvg !== a.ratingAvg) return b.ratingAvg - a.ratingAvg;
+      return b.ratingCount - a.ratingCount;
+    });
+  }
+
+  if (options.limit !== undefined) {
+    result = result.slice(0, options.limit);
+  }
+
+  return result;
+}
+
+async function listFeaturedProducts(limit?: number) {
+  const now = new Date();
+  const baseQuery = db
+    .select({ product: products, store: stores })
+    .from(products)
+    .innerJoin(stores, eq(products.storeId, stores.id))
+    .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
+    .where(
+      and(
+        eq(products.isFeatured, true),
+        eq(products.isArchived, false),
+        eq(products.isAvailable, true),
+        eq(stores.isApproved, true),
+        eq(storeCategories.isActive, true),
+      ),
+    )
+    .orderBy(asc(products.featuredSortOrder), desc(products.updatedAt));
+
+  const rows = limit !== undefined ? await baseQuery.limit(limit) : await baseQuery;
+  const prodIds = rows.map((r) => r.product.id);
+  const storeList = rows.map((r) => r.store);
+  const openMap = storeList.length > 0 ? await computeStoreOpenMap(db, storeList, now) : new Map();
+
+  const variants =
+    prodIds.length > 0
+      ? await db
+          .select()
+          .from(productVariants)
+          .where(
+            and(
+              inArray(productVariants.productId, prodIds),
+              eq(productVariants.isArchived, false),
+              eq(productVariants.isAvailable, true),
+            ),
+          )
+          .orderBy(asc(productVariants.sortOrder), asc(productVariants.id))
+      : [];
+
+  const images =
+    prodIds.length > 0
+      ? await db
+          .select()
+          .from(productImages)
+          .where(inArray(productImages.productId, prodIds))
+          .orderBy(asc(productImages.sortOrder), asc(productImages.id))
+      : [];
+
+  const firstVariantByProd = new Map<number, (typeof variants)[number]>();
+  for (const v of variants) {
+    if (!firstVariantByProd.has(v.productId)) firstVariantByProd.set(v.productId, v);
+  }
+  const firstImageByProd = new Map<number, string>();
+  for (const img of images) {
+    if (!firstImageByProd.has(img.productId)) firstImageByProd.set(img.productId, img.imageUrl);
+  }
+
+  return rows.map((r) => {
+    const v = firstVariantByProd.get(r.product.id);
+    return {
+      productId: r.product.id,
+      name: r.product.name,
+      featuredLabel: r.product.featuredLabel,
+      storeId: r.store.id,
+      storeName: r.store.name,
+      categoryId: r.store.categoryId,
+      imageUrl: firstImageByProd.get(r.product.id) ?? null,
+      variantId: v?.id ?? null,
+      variantLabel: v?.label ?? null,
+      unitType: v?.unitType ?? r.product.unitType,
+      pricePiasters: v?.pricePiasters ?? null,
+      startingPricePiasters: v ? getVariantNetPrice(v, now) : null,
+      discountType: v?.discountType ?? null,
+      discountValue: v?.discountValue ?? null,
+      discountEndsAt: v?.discountEndsAt ?? null,
+      isOpen: openMap.get(r.store.id) ?? false,
+    };
+  });
+}
+
+catalogRouter.get("/banners", async (_req, res) => {
+  res.json({ banners: await listActiveBanners() });
+});
+
+catalogRouter.get("/categories", async (_req, res) => {
+  res.json({ categories: await listActiveCategories() });
+});
+
+catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
+  const query = req.validatedQuery as z.infer<typeof homeQuery>;
+  const settings = await getPlatformSettingsRow();
+
+  const [bannerRows, categories, nearbyStores, featuredProducts] = await Promise.all([
+    listActiveBanners(),
+    listActiveCategories(),
+    listCustomerStores({
+      lat: query.lat,
+      lng: query.lng,
+      limit: query.storesLimit,
+      maxStoreDistanceKm: settings.maxStoreDistanceKm,
+    }),
+    listFeaturedProducts(query.featuredLimit),
+  ]);
+
+  res.json({
+    banners: bannerRows,
+    categories,
+    nearbyStores,
+    featuredProducts,
+    deliveryTime: {
+      baseDeliveryMinutes: settings.baseDeliveryMinutes,
+      extraStopDeliveryMinutes: settings.extraStopDeliveryMinutes,
+    },
+  });
+});
+
+// Store listing (delivery fees deliberately excluded)
+catalogRouter.get("/stores", validate({ query: listStoresQuery }), async (req, res) => {
+  const query = req.validatedQuery as z.infer<typeof listStoresQuery>;
+  const settings = await getPlatformSettingsRow();
+  const result = await listCustomerStores({
+    categoryId: query.categoryId,
+    search: query.search,
+    openOnly: query.openOnly,
+    lat: query.lat,
+    lng: query.lng,
+    maxStoreDistanceKm: settings.maxStoreDistanceKm,
+  });
 
   res.json({ stores: result });
 });
@@ -96,9 +278,7 @@ catalogRouter.get(
     const prodConds = [eq(products.storeId, storeId), eq(products.isArchived, false)];
     if (query.subCategoryId) prodConds.push(eq(products.subCategoryId, query.subCategoryId));
     if (query.search) {
-      prodConds.push(
-        or(ilike(products.name, `%${query.search}%`), eq(products.barcode, query.search))!,
-      );
+      prodConds.push(ilike(products.name, `%${query.search}%`));
     }
 
     const productRows = await db.select().from(products).where(and(...prodConds));
@@ -126,6 +306,7 @@ catalogRouter.get(
         id: store.id,
         name: store.name,
         logoUrl: store.logoUrl,
+        coverUrl: store.coverUrl,
         isOpen: openMap.get(store.id) ?? false,
         ratingAvg: store.ratingAvg,
         ratingCount: store.ratingCount,
@@ -160,13 +341,17 @@ catalogRouter.get(
   },
 );
 
+catalogRouter.get("/products/featured", async (_req, res) => {
+  res.json({ products: await listFeaturedProducts() });
+});
+
 catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), async (req, res) => {
   const query = req.validatedQuery as z.infer<typeof globalSearchQuery>;
   const conds = [
     eq(stores.isApproved, true),
     eq(products.isArchived, false),
     eq(products.isAvailable, true),
-    or(ilike(products.name, `%${query.q}%`), eq(products.barcode, query.q))!,
+    ilike(products.name, `%${query.q}%`),
   ];
   if (query.categoryId) conds.push(eq(stores.categoryId, query.categoryId));
 
@@ -190,11 +375,24 @@ catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), as
               eq(productVariants.isAvailable, true),
             ),
           )
+          .orderBy(asc(productVariants.sortOrder), asc(productVariants.id))
+      : [];
+  const images =
+    prodIds.length > 0
+      ? await db
+          .select()
+          .from(productImages)
+          .where(inArray(productImages.productId, prodIds))
+          .orderBy(asc(productImages.sortOrder), asc(productImages.id))
       : [];
 
   const firstVariantByProd = new Map<number, (typeof variants)[number]>();
   for (const v of variants) {
     if (!firstVariantByProd.has(v.productId)) firstVariantByProd.set(v.productId, v);
+  }
+  const firstImageByProd = new Map<number, string>();
+  for (const img of images) {
+    if (!firstImageByProd.has(img.productId)) firstImageByProd.set(img.productId, img.imageUrl);
   }
 
   const now = new Date();
@@ -207,6 +405,9 @@ catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), as
         storeId: r.store.id,
         storeName: r.store.name,
         categoryId: r.store.categoryId,
+        imageUrl: firstImageByProd.get(r.product.id) ?? null,
+        variantLabel: v?.label ?? null,
+        pricePiasters: v?.pricePiasters ?? null,
         startingPricePiasters: v ? getVariantNetPrice(v, now) : null,
       };
     }),
@@ -229,17 +430,20 @@ catalogRouter.get("/products/:id", validate({ params: customerIdParam }), async 
     );
   if (!row) throw notFound("Product not found");
 
-  const openMap = await computeStoreOpenMap(db, [row.store], now);
-  const variants = await db
-    .select()
-    .from(productVariants)
-    .where(and(eq(productVariants.productId, productId), eq(productVariants.isArchived, false)))
-    .orderBy(asc(productVariants.sortOrder));
-  const images = await db
-    .select()
-    .from(productImages)
-    .where(eq(productImages.productId, productId))
-    .orderBy(asc(productImages.sortOrder));
+  const [settings, openMap, variants, images] = await Promise.all([
+    getPlatformSettingsRow(),
+    computeStoreOpenMap(db, [row.store], now),
+    db
+      .select()
+      .from(productVariants)
+      .where(and(eq(productVariants.productId, productId), eq(productVariants.isArchived, false)))
+      .orderBy(asc(productVariants.sortOrder)),
+    db
+      .select()
+      .from(productImages)
+      .where(eq(productImages.productId, productId))
+      .orderBy(asc(productImages.sortOrder)),
+  ]);
 
   const product = row.product;
   res.json({
@@ -271,7 +475,11 @@ catalogRouter.get("/products/:id", validate({ params: customerIdParam }), async 
       name: row.store.name,
       isOpen: openMap.get(row.store.id) ?? false,
       // The estimate a one-store order from here gets at checkout.
-      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(1),
+      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(
+        1,
+        settings.baseDeliveryMinutes,
+        settings.extraStopDeliveryMinutes,
+      ),
     },
   });
 });
@@ -295,26 +503,34 @@ catalogRouter.get("/stores/:id", validate({ params: customerIdParam }), async (r
     );
   if (!row) throw notFound("Store not found");
 
-  const openMap = await computeStoreOpenMap(db, [row.store], now);
-  // The same rows the store side writes and the open check reads, so the customer's week and the
-  // platform's open state can never disagree.
-  const hours = await db
-    .select()
-    .from(storeWorkingHours)
-    .where(eq(storeWorkingHours.storeId, storeId))
-    .orderBy(asc(storeWorkingHours.dayOfWeek));
+  const [settings, openMap, hours] = await Promise.all([
+    getPlatformSettingsRow(),
+    computeStoreOpenMap(db, [row.store], now),
+    // The same rows the store side writes and the open check reads, so the customer's week and the
+    // platform's open state can never disagree.
+    db
+      .select()
+      .from(storeWorkingHours)
+      .where(eq(storeWorkingHours.storeId, storeId))
+      .orderBy(asc(storeWorkingHours.dayOfWeek)),
+  ]);
 
   res.json({
     store: {
       id: row.store.id,
       name: row.store.name,
       logoUrl: row.store.logoUrl,
+      coverUrl: row.store.coverUrl,
       categoryId: row.category.id,
       categoryNameAr: row.category.nameAr,
       phone: row.store.phone,
       addressText: row.store.addressText,
       isOpen: openMap.get(row.store.id) ?? false,
-      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(1),
+      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(
+        1,
+        settings.baseDeliveryMinutes,
+        settings.extraStopDeliveryMinutes,
+      ),
       ratingAvg: row.store.ratingAvg,
       ratingCount: row.store.ratingCount,
       // Empty when the store has recorded no hours at all; isOpen above is then the platform's own

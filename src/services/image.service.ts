@@ -11,7 +11,7 @@ import { badRequest } from "../utils/errors.ts";
  */
 export async function saveCompressedImage(
   buffer: Buffer,
-  subFolder: "products" | "issues" | "categories" | "stores" | "drivers" = "products",
+  subFolder: "products" | "issues" | "categories" | "stores" | "drivers" | "banners" = "products",
 ): Promise<string> {
   let metadata: Metadata;
   try {
@@ -37,4 +37,25 @@ export async function saveCompressedImage(
     .toFile(outputPath);
 
   return `/uploads/${subFolder}/${filename}`;
+}
+
+/**
+ * Safely deletes a previously uploaded file under UPLOAD_DIR, ignoring missing files.
+ */
+export async function deleteUploadedFile(publicUrl: string | null | undefined): Promise<void> {
+  if (!publicUrl || !publicUrl.startsWith("/uploads/")) return;
+
+  const uploadRoot = path.resolve(env.UPLOAD_DIR);
+  const relativePath = publicUrl.slice("/uploads/".length);
+  const filePath = path.resolve(uploadRoot, relativePath);
+
+  if (!filePath.startsWith(uploadRoot + path.sep)) return;
+
+  try {
+    await fs.unlink(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
 }

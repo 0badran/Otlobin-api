@@ -9,14 +9,14 @@ import {
 import { validate } from "../../middlewares/validate.middleware.ts";
 import {
   customerProfilePatchBody,
-  phoneChangeRequestBody,
-  phoneChangeVerifyBody,
+  emailChangeRequestBody,
+  emailChangeVerifyBody,
 } from "./customer.schema.ts";
 import {
   closeCustomerAccount,
-  confirmPhoneChange,
+  confirmEmailChange,
   getCustomerProfile,
-  requestPhoneChange,
+  requestEmailChange,
   updateCustomerName,
 } from "./profile.service.ts";
 
@@ -38,27 +38,27 @@ customerProfileRouter.patch(
 );
 
 /**
- * A phone change is two calls: the code goes to the new number, and the number only moves when that
- * code comes back. Sending is behind the same limiter as the login OTP.
+ * An email change is two calls: the code goes to the new address, and the email only moves when
+ * that code comes back. Sending is behind the same limiter as the login OTP.
  */
 customerProfileRouter.post(
-  "/me/phone/request",
+  "/me/email/request",
   otpSendLimiter,
-  validate({ body: phoneChangeRequestBody }),
+  validate({ body: emailChangeRequestBody }),
   async (req, res) => {
-    const { phone } = req.body as z.infer<typeof phoneChangeRequestBody>;
-    await requestPhoneChange(req.user!.id, phone);
-    res.status(200).json({ message: "Code sent to the new number", expiresInSeconds: 300 });
+    const { email } = req.body as z.infer<typeof emailChangeRequestBody>;
+    await requestEmailChange(req.user!.id, email);
+    res.status(200).json({ message: "Code sent to the new email address", expiresInSeconds: 300 });
   },
 );
 
 customerProfileRouter.post(
-  "/me/phone/verify",
+  "/me/email/verify",
   authAttemptLimiter,
-  validate({ body: phoneChangeVerifyBody }),
+  validate({ body: emailChangeVerifyBody }),
   async (req, res) => {
-    const { phone, code } = req.body as z.infer<typeof phoneChangeVerifyBody>;
-    const customer = await confirmPhoneChange(req.user!.id, phone, code);
+    const { email, code } = req.body as z.infer<typeof emailChangeVerifyBody>;
+    const customer = await confirmEmailChange(req.user!.id, email, code);
     res.status(200).json({ customer });
   },
 );

@@ -1,21 +1,28 @@
 import { and, eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import { USER_ROLES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import { deviceTokens } from "../../db/schema/index.ts";
-import { requireAuth } from "../../middlewares/auth.middleware.ts";
+import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts";
 import { authAttemptLimiter, otpSendLimiter } from "../../middlewares/rate-limit.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import {
+  appleLoginBody,
   deviceTokenBody,
+  googleLoginBody,
+  logoutAllBody,
   refreshBody,
   sendOtpBody,
   staffLoginBody,
   verifyOtpBody,
 } from "./auth.schema.ts";
 import {
+  loginCustomerWithApple,
+  loginCustomerWithGoogle,
   loginStaffUser,
-  logoutAllSessions,
+  logoutCurrentSession,
+  logoutOtherSessionsWithPassword,
   rotateRefreshToken,
   sendCustomerOtp,
   verifyCustomerOtp,
@@ -28,8 +35,8 @@ authRouter.post(
   otpSendLimiter,
   validate({ body: sendOtpBody }),
   async (req, res) => {
-    const { phone } = req.body as z.infer<typeof sendOtpBody>;
-    await sendCustomerOtp(phone);
+    const { email } = req.body as z.infer<typeof sendOtpBody>;
+    await sendCustomerOtp(email);
     res.status(200).json({ message: "OTP sent successfully", expiresInSeconds: 300 });
   },
 );
@@ -40,6 +47,26 @@ authRouter.post(
   validate({ body: verifyOtpBody }),
   async (req, res) => {
     const result = await verifyCustomerOtp(req.body as z.infer<typeof verifyOtpBody>);
+    res.status(200).json(result);
+  },
+);
+
+authRouter.post(
+  "/customer/google",
+  authAttemptLimiter,
+  validate({ body: googleLoginBody }),
+  async (req, res) => {
+    const result = await loginCustomerWithGoogle(req.body as z.infer<typeof googleLoginBody>);
+    res.status(200).json(result);
+  },
+);
+
+authRouter.post(
+  "/customer/apple",
+  authAttemptLimiter,
+  validate({ body: appleLoginBody }),
+  async (req, res) => {
+    const result = await loginCustomerWithApple(req.body as z.infer<typeof appleLoginBody>);
     res.status(200).json(result);
   },
 );
@@ -61,9 +88,22 @@ authRouter.post("/refresh", validate({ body: refreshBody }), async (req, res) =>
 });
 
 authRouter.post("/logout", requireAuth, async (req, res) => {
-  await logoutAllSessions(req.user!.id, req.user!.tokenVersion);
-  res.status(200).json({ message: "Logged out from all sessions" });
+  await logoutCurrentSession(req.user!.id, req.user!.sid);
+  res.status(200).json({ message: "Logged out from current session" });
 });
+
+authRouter.post(
+  "/logout-all",
+  requireAuth,
+  requireRoles(USER_ROLES.STORE_USER, USER_ROLES.SHIPPING_COMPANY),
+  authAttemptLimiter,
+  validate({ body: logoutAllBody }),
+  async (req, res) => {
+    const { password } = req.body as z.infer<typeof logoutAllBody>;
+    await logoutOtherSessionsWithPassword(req.user!.id, req.user!.sid, password);
+    res.status(200).json({ message: "Logged out from all other devices" });
+  },
+);
 
 authRouter.post(
   "/device-tokens",
@@ -73,10 +113,22 @@ authRouter.post(
     const { token, platform } = req.body as z.infer<typeof deviceTokenBody>;
     await db
       .insert(deviceTokens)
-      .values({ userId: req.user!.id, token, platform, isActive: true, lastSeenAt: new Date() })
+      .values({
+        userId: req.user!.id,
+        sessionId: req.user!.sid,
+        token,
+        platform,
+        isActive: true,
+        lastSeenAt: new Date(),
+      })
       .onConflictDoUpdate({
         target: [deviceTokens.userId, deviceTokens.token],
-        set: { isActive: true, platform, lastSeenAt: new Date() },
+        set: {
+          sessionId: req.user!.sid,
+          isActive: true,
+          platform,
+          lastSeenAt: new Date(),
+        },
       });
     res.status(200).json({ message: "Device token registered" });
   },

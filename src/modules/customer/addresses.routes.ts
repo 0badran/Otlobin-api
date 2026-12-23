@@ -37,20 +37,24 @@ addressesRouter.get("/delivery-areas", async (_req, res) => {
 
   res.json({
     showDeliveryFeeBeforeCart: settings.showDeliveryFeeBeforeCart,
-    areas: rows.map((r) => ({
-      id: r.area.id,
-      nameAr: r.area.nameAr,
-      nameEn: r.area.nameEn,
-      zoneId: r.zone.id,
-      zoneNameAr: r.zone.nameAr,
-      ...(settings.showDeliveryFeeBeforeCart
-        ? {
-            baseDeliveryFeePiasters: r.zone.baseDeliveryFeePiasters,
-            extraStoreFeePiasters:
-              r.zone.extraStoreFeePiastersOverride ?? settings.extraStoreFeePiasters,
-          }
-        : {}),
-    })),
+    areas: rows.map((r) => {
+      const extraStoreFeePiasters =
+        r.zone.extraStoreFeePiastersOverride ?? settings.extraStoreFeePiasters;
+      return {
+        id: r.area.id,
+        nameAr: r.area.nameAr,
+        nameEn: r.area.nameEn,
+        zoneId: r.zone.id,
+        zoneNameAr: r.zone.nameAr,
+        ...(settings.showDeliveryFeeBeforeCart
+          ? {
+              baseDeliveryFeePiasters: r.zone.baseDeliveryFeePiasters,
+              extraStoreFeePiasters,
+              description: `التوصيل يبدأ من ${r.zone.baseDeliveryFeePiasters / 100} ج.م +${extraStoreFeePiasters / 100} ج.م لكل محل إضافي`,
+            }
+          : {}),
+      };
+    }),
   });
 });
 
@@ -96,6 +100,8 @@ addressesRouter.post(
           floor: body.floor ?? null,
           apartment: body.apartment ?? null,
           landmark: body.landmark ?? null,
+          phone: body.phone,
+          secondaryPhone: body.secondaryPhone ?? null,
           lat: body.lat,
           lng: body.lng,
           isDefault: body.isDefault ?? false,

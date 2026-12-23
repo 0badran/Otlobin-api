@@ -455,7 +455,6 @@ export async function listCompanyOrders(companyId: number, filters: CompanyOrder
       stopsCount: parentOrders.stopsCount,
       subtotalPiasters: parentOrders.subtotalPiasters,
       totalCustomerDuePiasters: parentOrders.totalCustomerDuePiasters,
-      totalPlatformCommissionPiasters: parentOrders.totalPlatformCommissionPiasters,
       baseDeliveryFeePiasters: parentOrders.baseDeliveryFeePiasters,
       extraStopsFeePiasters: parentOrders.extraStopsFeePiasters,
       addressSnapshot: parentOrders.addressSnapshot,
@@ -758,7 +757,6 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
     sales: {
       grossSalesPiasters: 0,
       deliveryFeesPiasters: 0,
-      commissionPiasters: 0,
       netToCompanyPiasters: 0,
     },
     returns: { stops: 0, orders: 0, goodsValuePiasters: 0, lostDeliveryFeesPiasters: 0 },
@@ -908,7 +906,6 @@ export async function getCompanyStats(companyId: number, from: Date, to: Date) {
     sales: {
       grossSalesPiasters,
       deliveryFeesPiasters,
-      commissionPiasters,
       netToCompanyPiasters: deliveryFeesPiasters - commissionPiasters,
     },
     returns: {

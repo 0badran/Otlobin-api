@@ -1,0 +1,95 @@
+import nodemailer, { type Transporter } from "nodemailer";
+import { BRAND_NAME } from "../config/constants.ts";
+import { env } from "../config/env.ts";
+import { serviceUnavailable } from "../utils/errors.ts";
+import { logger } from "./notification.service.ts";
+
+export type EmailOtpPurpose = "auth" | "email_change";
+
+let cachedTransporter: Transporter | null = null;
+
+function isEmailSenderConfigured(): boolean {
+  return Boolean(env.SMTP_HOST && env.EMAIL_FROM);
+}
+
+function getTransporter(): Transporter {
+  if (!cachedTransporter) {
+    cachedTransporter = nodemailer.createTransport({
+      host: env.SMTP_HOST,
+      port: env.SMTP_PORT,
+      secure: env.SMTP_SECURE,
+      ...(env.SMTP_USER && env.SMTP_PASS
+        ? {
+            auth: {
+              user: env.SMTP_USER,
+              pass: env.SMTP_PASS,
+            },
+          }
+        : {}),
+    });
+  }
+  return cachedTransporter;
+}
+
+function buildOtpEmailContent(code: string, purpose: EmailOtpPurpose) {
+  const isChange = purpose === "email_change";
+  const subject = isChange
+    ? `رمز تأكيد تغيير البريد الإلكتروني - ${BRAND_NAME}`
+    : `رمز تسجيل الدخول - ${BRAND_NAME}`;
+  const heading = isChange ? "تأكيد البريد الإلكتروني الجديد" : "تسجيل الدخول إلى حسابك";
+  const description = isChange
+    ? "استخدم الرمز التالي لتأكيد تغيير البريد الإلكتروني لحسابك:"
+    : "استخدم الرمز التالي لإتمام تسجيل الدخول إلى حسابك:";
+
+  const text = `${heading}\n${description}\n\n${code}\n\nالرمز صالح لمدة 5 دقائق. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.`;
+
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+  <body style="font-family: Arial, sans-serif; direction: rtl; text-align: right; background: #f7f7f7; padding: 24px;">
+    <div style="max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 28px; border: 1px solid #e5e7eb;">
+      <h2 style="margin: 0 0 12px; color: #111827;">${heading}</h2>
+      <p style="margin: 0 0 20px; color: #374151; line-height: 1.6;">${description}</p>
+      <div style="font-size: 28px; font-weight: 700; letter-spacing: 6px; text-align: center; padding: 14px; background: #f3f4f6; border-radius: 8px; color: #111827; direction: ltr;">
+        ${code}
+      </div>
+      <p style="margin: 20px 0 0; font-size: 13px; color: #6b7280;">
+        الرمز صالح لمدة 5 دقائق فقط. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان.
+      </p>
+    </div>
+  </body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+/**
+ * Sends a 6-digit OTP via SMTP (nodemailer). In development without SMTP env keys it logs the code
+ * clearly so local flows keep working; in production it fails loudly with 503 EMAIL_NOT_CONFIGURED.
+ */
+export async function sendEmailOtp(
+  email: string,
+  code: string,
+  purpose: EmailOtpPurpose = "auth",
+): Promise<void> {
+  if (!isEmailSenderConfigured()) {
+    if (env.NODE_ENV === "production") {
+      throw serviceUnavailable("Email sender is not configured", "EMAIL_NOT_CONFIGURED");
+    }
+    logger.warn(
+      { email, code, purpose, brand: BRAND_NAME },
+      "[Email OTP Adapter] SMTP is not configured; logging OTP in development mode",
+    );
+    return;
+  }
+
+  const transporter = getTransporter();
+  const { subject, text, html } = buildOtpEmailContent(code, purpose);
+
+  await transporter.sendMail({
+    from: env.EMAIL_FROM,
+    to: email,
+    subject,
+    text,
+    html,
+  });
+}

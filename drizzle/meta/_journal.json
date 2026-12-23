@@ -162,6 +162,27 @@
       "when": 1797779607868,
       "tag": "0022_closed_vance_astro",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797959000028,
+      "tag": "0023_cuddly_ultimates",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797987986314,
+      "tag": "0024_mighty_randall_flagg",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797990296743,
+      "tag": "0025_common_sentinel",
+      "breakpoints": true
     }
   ]
 }

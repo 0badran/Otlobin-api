@@ -16,6 +16,20 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: z.string().optional().default(""),
   FIREBASE_CLIENT_EMAIL: z.string().optional().default(""),
   FIREBASE_PRIVATE_KEY: z.string().optional().default(""),
+  /** Comma-separated Google OAuth client IDs (Web / Android / iOS) accepted as `aud`. */
+  GOOGLE_CLIENT_IDS: z.string().optional().default(""),
+  /** Comma-separated Apple Bundle ID / Services ID values accepted as `aud`. */
+  APPLE_CLIENT_IDS: z.string().optional().default(""),
+  /** SMTP email sender settings (works with any SMTP provider). */
+  SMTP_HOST: z.string().optional().default(""),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+  SMTP_USER: z.string().optional().default(""),
+  SMTP_PASS: z.string().optional().default(""),
+  EMAIL_FROM: z.string().optional().default(""),
   CORS_ORIGIN: z.string().default("*"),
 });
 

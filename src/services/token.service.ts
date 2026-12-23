@@ -11,12 +11,14 @@ export interface AccessTokenPayload {
   userId: number;
   role: UserRole;
   tokenVersion: number;
+  sid: number;
 }
 
 export async function signAccessToken(payload: AccessTokenPayload): Promise<string> {
   return new SignJWT({
     role: payload.role,
     tokenVersion: payload.tokenVersion,
+    sid: payload.sid,
   })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(String(payload.userId))
@@ -30,10 +32,17 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
   const userId = Number(payload.sub);
   const role = payload.role as UserRole;
   const tokenVersion = Number(payload.tokenVersion);
-  if (!Number.isInteger(userId) || !role || !Number.isInteger(tokenVersion)) {
+  const sid = Number(payload.sid);
+  if (
+    !Number.isInteger(userId) ||
+    !role ||
+    !Number.isInteger(tokenVersion) ||
+    !Number.isInteger(sid) ||
+    sid <= 0
+  ) {
     throw new Error("Invalid access token payload");
   }
-  return { userId, role, tokenVersion };
+  return { userId, role, tokenVersion, sid };
 }
 
 export async function signRefreshToken(userId: number, tokenVersion: number): Promise<string> {

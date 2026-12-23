@@ -1,17 +1,18 @@
 import type { NextFunction, Request, Response } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { type UserRole, USER_ROLES } from "../config/constants.ts";
 import { db } from "../db/index.ts";
-import { storeUsers, users } from "../db/schema/index.ts";
+import { refreshTokens, storeUsers, users } from "../db/schema/index.ts";
 import { checkUserSessionStatus, extractBearerToken, verifyAccessToken } from "../services/token.service.ts";
 import { forbidden, unauthorized } from "../utils/errors.ts";
 
 export interface AuthenticatedUser {
   id: number;
-  phone: string;
+  phone: string | null;
   name: string;
   role: UserRole;
   tokenVersion: number;
+  sid: number;
   isCodBlocked: boolean;
   unpaidDebtPiasters: number;
   storeId?: number;
@@ -58,12 +59,28 @@ export async function requireAuth(
     throw unauthorized("Session has been revoked", "TOKEN_REVOKED");
   }
 
+  const [session] = await db
+    .select({ id: refreshTokens.id })
+    .from(refreshTokens)
+    .where(
+      and(
+        eq(refreshTokens.id, payload.sid),
+        eq(refreshTokens.userId, user.id),
+        isNull(refreshTokens.revokedAt),
+        gt(refreshTokens.expiresAt, new Date()),
+      ),
+    );
+  if (!session) {
+    throw unauthorized("Session has been revoked", "TOKEN_REVOKED");
+  }
+
   const authUser: AuthenticatedUser = {
     id: user.id,
     phone: user.phone,
     name: user.name,
     role: user.role as UserRole,
     tokenVersion: user.tokenVersion,
+    sid: payload.sid,
     isCodBlocked: user.isCodBlocked,
     unpaidDebtPiasters: user.unpaidDebtPiasters,
   };

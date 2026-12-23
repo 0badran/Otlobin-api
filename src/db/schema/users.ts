@@ -20,7 +20,11 @@ export const users = pgTable(
   "users",
   {
     id: serial("id").primaryKey(),
-    phone: varchar("phone", { length: 20 }).notNull().unique(),
+    phone: varchar("phone", { length: 20 }).unique(),
+    email: varchar("email", { length: 160 }).unique(),
+    googleSub: varchar("google_sub", { length: 255 }).unique(),
+    appleSub: varchar("apple_sub", { length: 255 }).unique(),
+    avatarUrl: text("avatar_url"),
     name: varchar("name", { length: 120 }).notNull(),
     passwordHash: varchar("password_hash", { length: 255 }),
     role: varchar("role", { length: 30 }).notNull(),
@@ -59,6 +63,10 @@ export const users = pgTable(
       "users_driver_requires_company",
       sql`${table.role} <> 'driver' OR ${table.shippingCompanyId} IS NOT NULL`,
     ),
+    check(
+      "users_non_customer_phone_required",
+      sql`${table.role} = 'customer' OR ${table.phone} IS NOT NULL`,
+    ),
   ],
 );
 
@@ -81,6 +89,9 @@ export const deviceTokens = pgTable(
     userId: integer("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: integer("session_id").references(() => refreshTokens.id, {
+      onDelete: "set null",
+    }),
     token: text("token").notNull(),
     platform: varchar("platform", { length: 20 }).notNull().default("android"),
     isActive: boolean("is_active").notNull().default(true),
@@ -92,7 +103,7 @@ export const deviceTokens = pgTable(
 
 export const otpCodes = pgTable("otp_codes", {
   id: serial("id").primaryKey(),
-  phone: varchar("phone", { length: 20 }).notNull(),
+  email: varchar("email", { length: 160 }).notNull(),
   codeHash: varchar("code_hash", { length: 128 }).notNull(),
   purpose: varchar("purpose", { length: 30 }).notNull().default("auth"),
   attempts: integer("attempts").notNull().default(0),
@@ -115,6 +126,8 @@ export const addresses = pgTable("addresses", {
   floor: varchar("floor", { length: 20 }),
   apartment: varchar("apartment", { length: 20 }),
   landmark: varchar("landmark", { length: 255 }),
+  phone: varchar("phone", { length: 20 }).notNull(),
+  secondaryPhone: varchar("secondary_phone", { length: 20 }),
   lat: doublePrecision("lat").notNull(),
   lng: doublePrecision("lng").notNull(),
   isDefault: boolean("is_default").notNull().default(false),
