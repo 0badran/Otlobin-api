@@ -62,7 +62,7 @@ export async function getCustomerOrderOrThrow(
     .where(and(eq(parentOrders.id, orderId), eq(parentOrders.customerId, customerId)));
   const [order] = options.forUpdate ? await query.for("update") : await query;
   if (!order) {
-    throw notFound("Order not found");
+    throw notFound("الطلب غير موجود");
   }
   return order;
 }
@@ -94,8 +94,6 @@ export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus 
   switch (status) {
     case PARENT_ORDER_STATUSES.AWAITING_STORES:
       return CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES;
-    case PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION:
-      return CUSTOMER_DISPLAY_STATUSES.ACTION_REQUIRED;
     case PARENT_ORDER_STATUSES.READY_FOR_DRIVER:
     case PARENT_ORDER_STATUSES.DRIVER_ASSIGNED:
     case PARENT_ORDER_STATUSES.IN_PICKUP:
@@ -123,8 +121,6 @@ export function getParentStatusesForDisplay(display: CustomerDisplayStatus): Par
   switch (display) {
     case CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES:
       return [PARENT_ORDER_STATUSES.AWAITING_STORES];
-    case CUSTOMER_DISPLAY_STATUSES.ACTION_REQUIRED:
-      return [PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION];
     case CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER:
       return [
         PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
@@ -216,7 +212,6 @@ export async function syncParentOrderTotalsAndState(
   // Only perform pre-dispatch / post-accept recalculation transitions for pre-pickup orders.
   const preDeliveryStatuses = new Set<string>([
     PARENT_ORDER_STATUSES.AWAITING_STORES,
-    PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION,
     PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
     PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
     PARENT_ORDER_STATUSES.IN_PICKUP,
@@ -227,10 +222,7 @@ export async function syncParentOrderTotalsAndState(
       // A replacement store is still answering, so the order waits on it and nothing else.
       nextStatus = PARENT_ORDER_STATUSES.AWAITING_STORES;
     } else if (readyActiveStops.length > 0 && subtotalPiasters > 0) {
-      if (
-        order.status === PARENT_ORDER_STATUSES.AWAITING_STORES ||
-        order.status === PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION
-      ) {
+      if (order.status === PARENT_ORDER_STATUSES.AWAITING_STORES) {
         nextStatus = PARENT_ORDER_STATUSES.READY_FOR_DRIVER;
       } else if (
         activeStops.every((s) => s.status === STOP_STATUSES.PICKED_UP) &&

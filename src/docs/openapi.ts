@@ -26,6 +26,8 @@ import {
 } from "../modules/admin/admin.schema.ts";
 import {
   appleLoginBody,
+  customerLoginBody,
+  customerRegisterBody,
   deviceTokenBody,
   googleLoginBody,
   logoutAllBody,
@@ -36,16 +38,12 @@ import {
 } from "../modules/auth/auth.schema.ts";
 import { addCartItemBody, updateCartItemBody } from "../modules/cart/cart.schema.ts";
 import { submitCommissionClaimBody } from "../modules/shipping-company/shipping-company.schema.ts";
-import { addressBody, addressPatchBody } from "../modules/customer/customer.schema.ts";
+import { addressBody, addressPatchBody, closeAccountBody } from "../modules/customer/customer.schema.ts";
 import {
   driverLocationBody,
   failDeliveryBody,
 } from "../modules/driver/driver.schema.ts";
-import {
-  checkoutBody,
-  rateOrderBody,
-  substitutionDecisionBody,
-} from "../modules/orders/orders.schema.ts";
+import { checkoutBody, rateOrderBody } from "../modules/orders/orders.schema.ts";
 import {
   acceptStopBody,
   createProductBody,
@@ -110,8 +108,10 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/health", "System", "Health check", false);
 
   // Auth
-  addEndpoint("post", "/api/v1/auth/customer/send-otp", "Auth", "Send customer 6-digit OTP to email", false, sendOtpBody);
-  addEndpoint("post", "/api/v1/auth/customer/verify-otp", "Auth", "Verify customer email OTP and receive JWT tokens", false, verifyOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/send-otp", "Auth", "Send customer 6-digit OTP to email (customer only — sign-up verification or OTP login)", false, sendOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/verify-otp", "Auth", "Verify customer email OTP: logs in existing customer or returns registrationToken for new email", false, verifyOtpBody);
+  addEndpoint("post", "/api/v1/auth/customer/register", "Auth", "Complete new customer registration (name, email, password) using registrationToken from verify-otp", false, customerRegisterBody);
+  addEndpoint("post", "/api/v1/auth/customer/login", "Auth", "Customer login with email and password (customer only)", false, customerLoginBody);
   addEndpoint("post", "/api/v1/auth/customer/google", "Auth", "Sign in or register customer with Google ID token", false, googleLoginBody);
   addEndpoint("post", "/api/v1/auth/customer/apple", "Auth", "Sign in or register customer with Apple identity token (shown on Apple devices by frontend)", false, appleLoginBody);
   addEndpoint("post", "/api/v1/auth/staff/login", "Auth", "Staff login (store, driver, shipping manager, admin)", false, staffLoginBody);
@@ -134,20 +134,20 @@ export function buildOpenApiSpec() {
   addEndpoint("delete", "/api/v1/customer/addresses/{id}", "Customer", "Delete customer address", true);
   addEndpoint("get", "/api/v1/customer/banners", "Customer", "List active image-only home banners ordered by sortOrder", false);
   addEndpoint("get", "/api/v1/customer/categories", "Customer", "List active dynamic categories", false);
-  addEndpoint("get", "/api/v1/customer/home", "Customer", "Unified public home feed: banners, categories, nearby stores, featured products & delivery time", false);
-  addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link, minimum order and delivery time settings, readable without signing in", false);
-  addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores (supports optional lat/lng sorting by distance)", false);
-  addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants", false);
+  addEndpoint("get", "/api/v1/customer/home", "Customer", "Unified public home feed: banners, categories, nearby stores (actual road distance), featured products & header delivery time (from nearest shipping company when coords are supplied)", false);
+  addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link, minimum order and header delivery time settings (supports optional lat/lng for nearest shipping company ETA)", false);
+  addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores (supports optional lat/lng sorting by actual road distance)", false);
+  addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants (supports optional lat/lng for actual road distance)", false);
   addEndpoint("get", "/api/v1/customer/products/featured", "Customer", "List admin-curated featured products with image, variantLabel & featuredLabel", false);
   addEndpoint("get", "/api/v1/customer/products/search", "Customer", "Search products by name across stores", false);
   addEndpoint("get", "/api/v1/customer/products/{id}", "Customer", "One product: images, variants at their final prices, availability and its store", false);
-  addEndpoint("get", "/api/v1/customer/stores/{id}", "Customer", "One store: phone, address, the week's working hours, open state and delivery estimate", false);
+  addEndpoint("get", "/api/v1/customer/stores/{id}", "Customer", "One store: phone, address, working hours, open state, optional road distance (lat/lng) and delivery estimate", false);
   addEndpoint("get", "/api/v1/customer/issues", "Customer", "Every complaint this customer raised, newest first, with the admin's answer", true);
   addEndpoint("get", "/api/v1/customer/me", "Customer", "The customer's own profile, with his order count and outstanding debt", true);
   addEndpoint("patch", "/api/v1/customer/me", "Customer", "Change the customer's name", true);
   addEndpoint("post", "/api/v1/customer/me/email/request", "Customer", "Send a verification code to a new email address", true);
   addEndpoint("post", "/api/v1/customer/me/email/verify", "Customer", "Verify the code and move the account to the new email address", true);
-  addEndpoint("delete", "/api/v1/customer/me", "Customer", "Close the account: deactivated, sessions revoked, login refused", true);
+  addEndpoint("delete", "/api/v1/customer/me", "Customer", "Close the account (requires password confirmation when account has a password): deactivated, sessions revoked, login refused", true, closeAccountBody);
 
   // Cart
   addEndpoint("get", "/api/v1/cart", "Cart", "Preview multi-stop cart (up to 4 stores) with delivery fees & debt", true);
@@ -160,8 +160,7 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/orders/checkout", "Orders", "Place COD multi-stop order and notify stores", true, checkoutBody);
   addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders, newest first, paged by cursor, optionally filtered by the status the customer sees", true);
   addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get order details & focused 3-option prompt", true);
-  addEndpoint("get", "/api/v1/orders/{id}/tracking", "Orders", "Track an order: display status, status timeline, driver name and the driver's last known position", true);
-  addEndpoint("post", "/api/v1/orders/{id}/substitutions/{substitutionId}", "Orders", "Answer one item a store could not supply: take the substitute or take the refund", true, substitutionDecisionBody);
+  addEndpoint("get", "/api/v1/orders/{id}/tracking", "Orders", "Track an order: display status, timeline, live road distance & ETA range (stores range while preparing, driver-to-customer after assignment), and driver phone for direct call only (hidden once ended)", true);
   addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/cancel", "Orders", "Cancel one store's part of the order before it hands the goods to the driver", true);
   addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
   addEndpoint("post", "/api/v1/orders/{id}/confirm-receipt", "Orders", "Customer confirms the delivered order reached him", true);
@@ -197,7 +196,7 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/store/stats", "Store", "Store revenue, orders & rating stats", true);
 
   // Driver
-  addEndpoint("post", "/api/v1/driver/location", "Driver", "Update live driver GPS coordinates", true, driverLocationBody);
+  addEndpoint("post", "/api/v1/driver/location", "Driver", "Update live driver GPS coordinates and broadcast real-time road distance & ETA range to active order rooms", true, driverLocationBody);
   addEndpoint("get", "/api/v1/driver/orders/active", "Driver", "The orders the company assigned to this driver, with the customer hidden until pickup is complete", true);
   addEndpoint("post", "/api/v1/driver/stops/{stopId}/arrive", "Driver", "Confirm arrival (200m soft geofence) & reveal 4-digit pickup OTP", true, driverLocationBody);
   addEndpoint("post", "/api/v1/driver/orders/{parentOrderId}/deliver", "Driver", "Complete COD delivery & settle debt", true);

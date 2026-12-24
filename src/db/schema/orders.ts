@@ -74,12 +74,12 @@ export const parentOrders = pgTable("parent_orders", {
   addressSnapshot: jsonb("address_snapshot").$type<AddressSnapshot>().notNull(),
   status: varchar("status", { length: 40 }).notNull().default("awaiting_stores"),
   /**
-   * What the customer chose at checkout for an item a store cannot supply: substitute, refund or
-   * ask. Stored once here so no store answer ever turns into the same question again.
+   * What the customer chose at checkout for an item a store cannot supply: refund (default) or
+   * substitute. Stored once here so no store answer ever turns into a follow-up question.
    */
   substitutionPreference: varchar("substitution_preference", { length: 20 })
     .notNull()
-    .default("ask"),
+    .default("refund"),
   stopsCount: integer("stops_count").notNull(),
   originalSubtotalPiasters: integer("original_subtotal_piasters").notNull(),
   subtotalPiasters: integer("subtotal_piasters").notNull(),

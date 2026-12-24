@@ -51,7 +51,6 @@ export async function getAvailableCustomerDebtPiasters(
   }
   const activeStatuses = [
     PARENT_ORDER_STATUSES.AWAITING_STORES,
-    PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION,
     PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
     PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
     PARENT_ORDER_STATUSES.IN_PICKUP,
@@ -141,7 +140,7 @@ export async function buildCartPreview(
   const settings = await getPlatformSettingsRow(executor);
   const [user] = await executor.select().from(users).where(eq(users.id, customerId));
   if (!user) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
 
   const cart = await getOrCreateCustomerCart(executor, customerId);
@@ -265,7 +264,7 @@ export async function buildCartPreview(
         .from(addresses)
         .where(and(eq(addresses.id, addressId), eq(addresses.userId, customerId)));
       if (!found) {
-        throw badRequest("Selected address not found", "ADDRESS_NOT_FOUND");
+        throw badRequest("العنوان المحدد غير موجود", "ADDRESS_NOT_FOUND");
       }
       targetAddress = found;
     } else {

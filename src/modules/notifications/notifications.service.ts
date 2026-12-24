@@ -73,7 +73,7 @@ export async function markNotificationRead(userId: number, notificationId: numbe
 
   // Someone else's notification is not a forbidden action the caller can learn about: it is not there.
   if (!existing) {
-    throw notFound("Notification not found");
+    throw notFound("الإشعار غير موجود");
   }
   if (existing.readAt !== null) {
     return notificationView(existing);

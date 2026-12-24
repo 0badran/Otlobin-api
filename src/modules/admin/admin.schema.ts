@@ -42,6 +42,7 @@ export const settingsPatchBody = z.object({
   showDeliveryFeeBeforeCart: z.boolean().optional(),
   baseDeliveryMinutes: z.number().int().min(1).max(300).optional(),
   extraStopDeliveryMinutes: z.number().int().min(0).max(180).optional(),
+  deliveryTimeBufferMinutes: z.number().int().min(0).max(120).optional(),
   maxStoreDistanceKm: z.number().positive().max(500).nullable().optional(),
   archivedProductRetentionDays: z.number().int().min(1).max(365).optional(),
   supportPhone: z.string().trim().max(20).nullable().optional(),
@@ -227,7 +228,6 @@ export const adminOrdersQuerySchema = z
     status: z
       .enum([
         PARENT_ORDER_STATUSES.AWAITING_STORES,
-        PARENT_ORDER_STATUSES.AWAITING_CUSTOMER_ACTION,
         PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
         PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
         PARENT_ORDER_STATUSES.IN_PICKUP,

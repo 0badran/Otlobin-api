@@ -15,7 +15,7 @@ export const imageUpload = multer({
   },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_IMAGE_MIME_TYPES.has(file.mimetype)) {
-      cb(badRequest("Only JPEG, PNG, and WebP images are permitted", "INVALID_FILE_TYPE"));
+      cb(badRequest("يُسمح فقط برفع صور بصيغة JPEG أو PNG أو WebP", "INVALID_FILE_TYPE"));
       return;
     }
     cb(null, true);

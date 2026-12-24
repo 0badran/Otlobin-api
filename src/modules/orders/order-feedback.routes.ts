@@ -29,7 +29,7 @@ orderFeedbackRouter.post(
     const updated = await db.transaction(async (tx) => {
       const order = await getCustomerOrderOrThrow(tx, req.user!.id, orderId);
       if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
-        throw badRequest("Only delivered orders can be rated", "ORDER_NOT_DELIVERED");
+        throw badRequest("يمكن تقييم الطلبات التي تم توصيلها فقط", "ORDER_NOT_DELIVERED");
       }
 
       let replaced = false;
@@ -129,7 +129,7 @@ orderFeedbackRouter.post(
     });
 
     res.status(updated ? 200 : 201).json({
-      message: updated ? "Rating updated" : "Rating submitted",
+      message: updated ? "تم تحديث التقييم بنجاح" : "تم إرسال التقييم بنجاح",
       updated,
     });
   },

@@ -16,6 +16,11 @@ import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { haversineDistanceMeters } from "../../services/geo.service.ts";
 import { computeEstimatedDeliveryMinutes, getVariantNetPrice } from "../../services/pricing.service.ts";
+import {
+  computeHeaderDeliveryTime,
+  getRoadDistancesFromOrigin,
+  getRoadRoute,
+} from "../../services/routing.service.ts";
 import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
 import { notFound } from "../../utils/errors.ts";
 import {
@@ -23,6 +28,7 @@ import {
   globalSearchQuery,
   homeQuery,
   listStoresQuery,
+  optionalCoordsQuery,
   storeProductsQuery,
 } from "./customer.schema.ts";
 
@@ -82,37 +88,84 @@ async function listCustomerStores(options: {
   );
 
   const hasCoords = options.lat !== undefined && options.lng !== undefined;
-  let result = rows.map((r) => ({
-    id: r.store.id,
-    name: r.store.name,
-    logoUrl: r.store.logoUrl,
-    coverUrl: r.store.coverUrl,
-    addressText: r.store.addressText,
-    categoryId: r.category.id,
-    categoryNameAr: r.category.nameAr,
+  let candidates = rows.map((r) => ({
+    store: r.store,
+    category: r.category,
     isOpen: openMap.get(r.store.id) ?? false,
-    ratingAvg: r.store.ratingAvg,
-    ratingCount: r.store.ratingCount,
-    distanceMeters: hasCoords
-      ? haversineDistanceMeters(options.lat!, options.lng!, r.store.lat, r.store.lng)
-      : null,
   }));
 
   if (options.openOnly) {
-    result = result.filter((s) => s.isOpen);
+    candidates = candidates.filter((c) => c.isOpen);
   }
 
+  let result: Array<{
+    id: number;
+    name: string;
+    logoUrl: string | null;
+    coverUrl: string | null;
+    addressText: string;
+    categoryId: number;
+    categoryNameAr: string;
+    isOpen: boolean;
+    ratingAvg: number;
+    ratingCount: number;
+    distanceMeters: number | null;
+  }>;
+
   if (hasCoords) {
-    if (options.maxStoreDistanceKm !== null) {
-      const maxMeters = options.maxStoreDistanceKm * 1000;
+    const maxMeters = options.maxStoreDistanceKm !== null ? options.maxStoreDistanceKm * 1000 : null;
+    // Road distance is always >= straight-line Haversine distance, so pre-filtering avoids
+    // unnecessary routing queries for stores that are already out of range.
+    if (maxMeters !== null) {
+      candidates = candidates.filter(
+        (c) => haversineDistanceMeters(options.lat!, options.lng!, c.store.lat, c.store.lng) <= maxMeters,
+      );
+    }
+
+    const roadDistances = await getRoadDistancesFromOrigin(
+      { lat: options.lat!, lng: options.lng! },
+      candidates.map((c) => ({ lat: c.store.lat, lng: c.store.lng })),
+      { useCache: true },
+    );
+
+    result = candidates.map((c, idx) => ({
+      id: c.store.id,
+      name: c.store.name,
+      logoUrl: c.store.logoUrl,
+      coverUrl: c.store.coverUrl,
+      addressText: c.store.addressText,
+      categoryId: c.category.id,
+      categoryNameAr: c.category.nameAr,
+      isOpen: c.isOpen,
+      ratingAvg: c.store.ratingAvg,
+      ratingCount: c.store.ratingCount,
+      distanceMeters: roadDistances[idx]?.distanceMeters ?? null,
+    }));
+
+    if (maxMeters !== null) {
       result = result.filter((s) => s.distanceMeters !== null && s.distanceMeters <= maxMeters);
     }
+
     result.sort((a, b) => {
       const distDiff = (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity);
       if (distDiff !== 0) return distDiff;
       if (b.ratingAvg !== a.ratingAvg) return b.ratingAvg - a.ratingAvg;
       return b.ratingCount - a.ratingCount;
     });
+  } else {
+    result = candidates.map((c) => ({
+      id: c.store.id,
+      name: c.store.name,
+      logoUrl: c.store.logoUrl,
+      coverUrl: c.store.coverUrl,
+      addressText: c.store.addressText,
+      categoryId: c.category.id,
+      categoryNameAr: c.category.nameAr,
+      isOpen: c.isOpen,
+      ratingAvg: c.store.ratingAvg,
+      ratingCount: c.store.ratingCount,
+      distanceMeters: null,
+    }));
   }
 
   if (options.limit !== undefined) {
@@ -212,8 +265,10 @@ catalogRouter.get("/categories", async (_req, res) => {
 catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
   const query = req.validatedQuery as z.infer<typeof homeQuery>;
   const settings = await getPlatformSettingsRow();
+  const customerCoords =
+    query.lat !== undefined && query.lng !== undefined ? { lat: query.lat, lng: query.lng } : null;
 
-  const [bannerRows, categories, nearbyStores, featuredProducts] = await Promise.all([
+  const [bannerRows, categories, nearbyStores, featuredProducts, deliveryTime] = await Promise.all([
     listActiveBanners(),
     listActiveCategories(),
     listCustomerStores({
@@ -223,6 +278,7 @@ catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
       maxStoreDistanceKm: settings.maxStoreDistanceKm,
     }),
     listFeaturedProducts(query.featuredLimit),
+    computeHeaderDeliveryTime(customerCoords, settings),
   ]);
 
   res.json({
@@ -230,10 +286,7 @@ catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
     categories,
     nearbyStores,
     featuredProducts,
-    deliveryTime: {
-      baseDeliveryMinutes: settings.baseDeliveryMinutes,
-      extraStopDeliveryMinutes: settings.extraStopDeliveryMinutes,
-    },
+    deliveryTime,
   });
 });
 
@@ -264,7 +317,7 @@ catalogRouter.get(
       .select()
       .from(stores)
       .where(and(eq(stores.id, storeId), eq(stores.isApproved, true)));
-    if (!store) throw notFound("Store not found");
+    if (!store) throw notFound("المتجر غير موجود");
 
     const now = new Date();
     const openMap = await computeStoreOpenMap(db, [store], now);
@@ -301,6 +354,11 @@ catalogRouter.get(
             .orderBy(asc(productImages.sortOrder))
         : [];
 
+    const roadRoute =
+      query.lat !== undefined && query.lng !== undefined
+        ? await getRoadRoute({ lat: query.lat, lng: query.lng }, { lat: store.lat, lng: store.lng })
+        : null;
+
     res.json({
       store: {
         id: store.id,
@@ -310,6 +368,7 @@ catalogRouter.get(
         isOpen: openMap.get(store.id) ?? false,
         ratingAvg: store.ratingAvg,
         ratingCount: store.ratingCount,
+        distanceMeters: roadRoute?.distanceMeters ?? null,
       },
       subCategories,
       products: productRows.map((p) => ({
@@ -428,7 +487,7 @@ catalogRouter.get("/products/:id", validate({ params: customerIdParam }), async 
     .where(
       and(eq(products.id, productId), eq(products.isArchived, false), eq(stores.isApproved, true)),
     );
-  if (!row) throw notFound("Product not found");
+  if (!row) throw notFound("المنتج غير موجود");
 
   const [settings, openMap, variants, images] = await Promise.all([
     getPlatformSettingsRow(),
@@ -486,61 +545,73 @@ catalogRouter.get("/products/:id", validate({ params: customerIdParam }), async 
 
 // One store, for its own page: the phone, the address and the week's working hours, which the app
 // has never been given, next to the open state and the delivery estimate.
-catalogRouter.get("/stores/:id", validate({ params: customerIdParam }), async (req, res) => {
-  const storeId = Number(req.params.id);
-  const now = new Date();
+catalogRouter.get(
+  "/stores/:id",
+  validate({ params: customerIdParam, query: optionalCoordsQuery }),
+  async (req, res) => {
+    const storeId = Number(req.params.id);
+    const query = req.validatedQuery as z.infer<typeof optionalCoordsQuery>;
+    const now = new Date();
 
-  const [row] = await db
-    .select({ store: stores, category: storeCategories })
-    .from(stores)
-    .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
-    .where(
-      and(
-        eq(stores.id, storeId),
-        eq(stores.isApproved, true),
-        eq(storeCategories.isActive, true),
-      ),
-    );
-  if (!row) throw notFound("Store not found");
+    const [row] = await db
+      .select({ store: stores, category: storeCategories })
+      .from(stores)
+      .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
+      .where(
+        and(
+          eq(stores.id, storeId),
+          eq(stores.isApproved, true),
+          eq(storeCategories.isActive, true),
+        ),
+      );
+    if (!row) throw notFound("المتجر غير موجود");
 
-  const [settings, openMap, hours] = await Promise.all([
-    getPlatformSettingsRow(),
-    computeStoreOpenMap(db, [row.store], now),
-    // The same rows the store side writes and the open check reads, so the customer's week and the
-    // platform's open state can never disagree.
-    db
-      .select()
-      .from(storeWorkingHours)
-      .where(eq(storeWorkingHours.storeId, storeId))
-      .orderBy(asc(storeWorkingHours.dayOfWeek)),
-  ]);
+    const [settings, openMap, hours, roadRoute] = await Promise.all([
+      getPlatformSettingsRow(),
+      computeStoreOpenMap(db, [row.store], now),
+      // The same rows the store side writes and the open check reads, so the customer's week and the
+      // platform's open state can never disagree.
+      db
+        .select()
+        .from(storeWorkingHours)
+        .where(eq(storeWorkingHours.storeId, storeId))
+        .orderBy(asc(storeWorkingHours.dayOfWeek)),
+      query.lat !== undefined && query.lng !== undefined
+        ? getRoadRoute(
+            { lat: query.lat, lng: query.lng },
+            { lat: row.store.lat, lng: row.store.lng },
+          )
+        : Promise.resolve(null),
+    ]);
 
-  res.json({
-    store: {
-      id: row.store.id,
-      name: row.store.name,
-      logoUrl: row.store.logoUrl,
-      coverUrl: row.store.coverUrl,
-      categoryId: row.category.id,
-      categoryNameAr: row.category.nameAr,
-      phone: row.store.phone,
-      addressText: row.store.addressText,
-      isOpen: openMap.get(row.store.id) ?? false,
-      estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(
-        1,
-        settings.baseDeliveryMinutes,
-        settings.extraStopDeliveryMinutes,
-      ),
-      ratingAvg: row.store.ratingAvg,
-      ratingCount: row.store.ratingCount,
-      // Empty when the store has recorded no hours at all; isOpen above is then the platform's own
-      // default for an unscheduled store, which is open unless it was forced closed.
-      workingHours: hours.map((h) => ({
-        dayOfWeek: h.dayOfWeek,
-        openTime: h.openTime,
-        closeTime: h.closeTime,
-        isClosedDay: h.isClosedDay,
-      })),
-    },
-  });
-});
+    res.json({
+      store: {
+        id: row.store.id,
+        name: row.store.name,
+        logoUrl: row.store.logoUrl,
+        coverUrl: row.store.coverUrl,
+        categoryId: row.category.id,
+        categoryNameAr: row.category.nameAr,
+        phone: row.store.phone,
+        addressText: row.store.addressText,
+        isOpen: openMap.get(row.store.id) ?? false,
+        distanceMeters: roadRoute?.distanceMeters ?? null,
+        estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(
+          1,
+          settings.baseDeliveryMinutes,
+          settings.extraStopDeliveryMinutes,
+        ),
+        ratingAvg: row.store.ratingAvg,
+        ratingCount: row.store.ratingCount,
+        // Empty when the store has recorded no hours at all; isOpen above is then the platform's own
+        // default for an unscheduled store, which is open unless it was forced closed.
+        workingHours: hours.map((h) => ({
+          dayOfWeek: h.dayOfWeek,
+          openTime: h.openTime,
+          closeTime: h.closeTime,
+          isClosedDay: h.isClosedDay,
+        })),
+      },
+    });
+  },
+);

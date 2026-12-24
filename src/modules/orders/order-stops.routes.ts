@@ -1,51 +1,10 @@
 import { Router } from "express";
-import { z } from "zod";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { notifyCustomerItemDecisionResolved } from "../../services/notification.service.ts";
 import { customerOrderView } from "../../services/customer-view.service.ts";
-import { resolveItemDecision } from "../../services/substitution.service.ts";
 import { cancelCustomerOrderStop } from "./checkout.service.ts";
-import {
-  orderStopParams,
-  substitutionDecisionBody,
-  substitutionDecisionParams,
-} from "./orders.schema.ts";
+import { orderStopParams } from "./orders.schema.ts";
 
 export const orderStopsRouter = Router();
-
-/**
- * The customer's answer to one item the store could not supply: take the substitute the store
- * proposed, or take the money back. Nothing else is on offer, and the answer only counts until the
- * store hands that part of the order to the driver.
- */
-orderStopsRouter.post(
-  "/:id/substitutions/:substitutionId",
-  validate({ params: substitutionDecisionParams, body: substitutionDecisionBody }),
-  async (req, res) => {
-    const { action } = req.body as z.infer<typeof substitutionDecisionBody>;
-    const result = await resolveItemDecision(
-      req.user!.id,
-      Number(req.params.id),
-      Number(req.params.substitutionId),
-      action,
-    );
-
-    await notifyCustomerItemDecisionResolved({
-      customerId: req.user!.id,
-      parentOrderId: result.order.id,
-      orderNumber: result.order.orderNumber,
-      itemName: result.itemName,
-      outcome: action === "substitute" ? "substituted" : "refunded",
-      chargedUnitPricePiasters: result.chargedUnitPricePiasters,
-      quantity: result.quantity,
-    });
-
-    res.json({
-      order: customerOrderView(result.order),
-      decision: { action: result.action, itemName: result.itemName },
-    });
-  },
-);
 
 /**
  * Cancels one store's part of an order, before that store has handed anything to the driver. The

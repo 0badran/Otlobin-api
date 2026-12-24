@@ -8,6 +8,7 @@ import {
 } from "../../middlewares/rate-limit.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import {
+  closeAccountBody,
   customerProfilePatchBody,
   emailChangeRequestBody,
   emailChangeVerifyBody,
@@ -48,7 +49,7 @@ customerProfileRouter.post(
   async (req, res) => {
     const { email } = req.body as z.infer<typeof emailChangeRequestBody>;
     await requestEmailChange(req.user!.id, email);
-    res.status(200).json({ message: "Code sent to the new email address", expiresInSeconds: 300 });
+    res.status(200).json({ message: "تم إرسال رمز التحقق إلى البريد الإلكتروني الجديد", expiresInSeconds: 300 });
   },
 );
 
@@ -63,9 +64,19 @@ customerProfileRouter.post(
   },
 );
 
-customerProfileRouter.delete("/me", async (req, res) => {
-  await closeCustomerAccount(req.user!.id);
-  res.status(200).json({
-    message: "Account closed. Its history stays for the orders and money that reference it.",
-  });
-});
+customerProfileRouter.delete(
+  "/me",
+  authAttemptLimiter,
+  (req, _res, next) => {
+    req.body = req.body ?? {};
+    next();
+  },
+  validate({ body: closeAccountBody }),
+  async (req, res) => {
+    const { password } = req.body as z.infer<typeof closeAccountBody>;
+    await closeCustomerAccount(req.user!.id, password);
+    res.status(200).json({
+      message: "تم إغلاق الحساب بنجاح. يتم الاحتفاظ بسجل الطلبات لأغراض التوثيق والمحاسبة.",
+    });
+  },
+);

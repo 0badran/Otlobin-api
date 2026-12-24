@@ -1,5 +1,9 @@
 import { Router } from "express";
+import { z } from "zod";
+import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
+import { computeHeaderDeliveryTime } from "../../services/routing.service.ts";
+import { optionalCoordsQuery } from "./customer.schema.ts";
 
 export const appSettingsRouter = Router();
 
@@ -9,16 +13,27 @@ export const appSettingsRouter = Router();
  * the platform's own configuration, commission and the delivery-side timings, and none of that
  * belongs to a customer or to a page anyone can open.
  */
-appSettingsRouter.get("/app-settings", async (_req, res) => {
-  const settings = await getPlatformSettingsRow();
-  res.json({
-    supportPhone: settings.supportPhone,
-    supportWhatsapp: settings.supportWhatsapp,
-    supportEmail: settings.supportEmail,
-    termsUrl: settings.termsUrl,
-    minOrderEnabled: settings.minOrderEnabled,
-    minOrderAmountPiasters: settings.minOrderAmountPiasters,
-    baseDeliveryMinutes: settings.baseDeliveryMinutes,
-    extraStopDeliveryMinutes: settings.extraStopDeliveryMinutes,
-  });
-});
+appSettingsRouter.get(
+  "/app-settings",
+  validate({ query: optionalCoordsQuery }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof optionalCoordsQuery>;
+    const settings = await getPlatformSettingsRow();
+    const customerCoords =
+      query.lat !== undefined && query.lng !== undefined ? { lat: query.lat, lng: query.lng } : null;
+    const deliveryTime = await computeHeaderDeliveryTime(customerCoords, settings);
+
+    res.json({
+      supportPhone: settings.supportPhone,
+      supportWhatsapp: settings.supportWhatsapp,
+      supportEmail: settings.supportEmail,
+      termsUrl: settings.termsUrl,
+      minOrderEnabled: settings.minOrderEnabled,
+      minOrderAmountPiasters: settings.minOrderAmountPiasters,
+      baseDeliveryMinutes: settings.baseDeliveryMinutes,
+      extraStopDeliveryMinutes: settings.extraStopDeliveryMinutes,
+      deliveryTimeBufferMinutes: settings.deliveryTimeBufferMinutes,
+      deliveryTime,
+    });
+  },
+);

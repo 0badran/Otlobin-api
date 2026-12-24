@@ -41,7 +41,7 @@ export async function verifyGoogleIdToken(
 ): Promise<VerifiedGoogleProfile> {
   const clientIds = options?.clientIds ?? parseClientIds(env.GOOGLE_CLIENT_IDS);
   if (clientIds.length === 0) {
-    throw serviceUnavailable("Google sign-in is not configured", "GOOGLE_AUTH_NOT_CONFIGURED");
+    throw serviceUnavailable("تسجيل الدخول عبر جوجل غير متاح حالياً", "GOOGLE_AUTH_NOT_CONFIGURED");
   }
 
   let payload;
@@ -51,14 +51,14 @@ export async function verifyGoogleIdToken(
       audience: clientIds,
     }));
   } catch {
-    throw unauthorized("Invalid or expired Google token", "INVALID_GOOGLE_TOKEN");
+    throw unauthorized("تعذر التحقق من حساب جوجل، يرجى المحاولة مجدداً", "INVALID_GOOGLE_TOKEN");
   }
 
   const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
   const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
   const emailVerified = payload.email_verified === true;
   if (!sub || !email || !emailVerified) {
-    throw unauthorized("Google account email is missing or unverified", "INVALID_GOOGLE_TOKEN");
+    throw unauthorized("تعذر التحقق من حساب جوجل، البريد الإلكتروني مفقود أو غير موثّق", "INVALID_GOOGLE_TOKEN");
   }
 
   return {
@@ -77,7 +77,7 @@ export async function verifyAppleIdentityToken(
 ): Promise<VerifiedAppleProfile> {
   const clientIds = options?.clientIds ?? parseClientIds(env.APPLE_CLIENT_IDS);
   if (clientIds.length === 0) {
-    throw serviceUnavailable("Apple sign-in is not configured", "APPLE_AUTH_NOT_CONFIGURED");
+    throw serviceUnavailable("تسجيل الدخول عبر أبل غير متاح حالياً", "APPLE_AUTH_NOT_CONFIGURED");
   }
 
   let payload;
@@ -87,18 +87,18 @@ export async function verifyAppleIdentityToken(
       audience: clientIds,
     }));
   } catch {
-    throw unauthorized("Invalid or expired Apple token", "INVALID_APPLE_TOKEN");
+    throw unauthorized("تعذر التحقق من حساب أبل، يرجى المحاولة مجدداً", "INVALID_APPLE_TOKEN");
   }
 
   const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
   if (!sub) {
-    throw unauthorized("Invalid Apple token subject", "INVALID_APPLE_TOKEN");
+    throw unauthorized("تعذر التحقق من حساب أبل، يرجى المحاولة مجدداً", "INVALID_APPLE_TOKEN");
   }
 
   if (nonce !== undefined) {
     const tokenNonce = typeof payload.nonce === "string" ? payload.nonce : "";
     if (!tokenNonce || tokenNonce !== sha256Hex(nonce)) {
-      throw unauthorized("Apple token nonce mismatch", "INVALID_APPLE_TOKEN");
+      throw unauthorized("تعذر التحقق من حساب أبل، يرجى المحاولة مجدداً", "INVALID_APPLE_TOKEN");
     }
   }
 

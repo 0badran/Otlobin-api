@@ -90,25 +90,25 @@ export function describeItemUnavailability(
   if (product.isArchived) {
     return {
       reason: ITEM_UNAVAILABILITY_REASONS.PRODUCT_ARCHIVED,
-      message: "The store removed this product from its catalogue",
+      message: "تم حذف هذا المنتج من كتالوج المتجر",
     };
   }
   if (!product.isAvailable) {
     return {
       reason: ITEM_UNAVAILABILITY_REASONS.PRODUCT_PAUSED,
-      message: "The store paused this product",
+      message: "أوقف المتجر هذا المنتج مؤقتاً",
     };
   }
   if (variant.isArchived) {
     return {
       reason: ITEM_UNAVAILABILITY_REASONS.VARIANT_ARCHIVED,
-      message: "The store removed this size from its catalogue",
+      message: "تم حذف هذا الحجم من كتالوج المتجر",
     };
   }
   if (!variant.isAvailable) {
     return {
       reason: ITEM_UNAVAILABILITY_REASONS.VARIANT_PAUSED,
-      message: "This size is out of stock",
+      message: "هذا الحجم غير متوفر حالياً",
     };
   }
   return null;
@@ -120,7 +120,7 @@ export function describeItemUnavailability(
 export function assertMaxQtyPerOrder(
   maxQtyPerOrder: number | null,
   quantity: number,
-  message = `Maximum allowed quantity per order is ${maxQtyPerOrder}`,
+  message = `الحد الأقصى للكمية المسموح بها في الطلب هو ${maxQtyPerOrder}`,
 ): void {
   if (maxQtyPerOrder !== null && quantity > maxQtyPerOrder) {
     throw badRequest(message, "MAX_QTY_EXCEEDED");
@@ -253,12 +253,12 @@ export function buildPreparedStopItems(
 
   const items = lines.map(({ quantity, notes, product, variant }) => {
     if (!isCatalogItemAvailable(product, variant)) {
-      throw badRequest(`Product "${product.name}" is unavailable`, "PRODUCT_UNAVAILABLE");
+      throw badRequest(`المنتج "${product.name}" غير متوفر حالياً`, "PRODUCT_UNAVAILABLE");
     }
     assertMaxQtyPerOrder(
       product.maxQtyPerOrder,
       quantity,
-      `Max quantity for "${product.name}" is ${product.maxQtyPerOrder}`,
+      `الحد الأقصى للكمية من المنتج "${product.name}" هو ${product.maxQtyPerOrder}`,
     );
 
     const finalUnit = getVariantNetPrice(variant, now);

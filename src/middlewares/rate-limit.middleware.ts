@@ -18,17 +18,17 @@ function createRateLimiter(windowMs: number, prodLimit: number, message: string)
 export const otpSendLimiter = createRateLimiter(
   5 * 60 * 1000,
   10,
-  "Too many OTP requests, please try again shortly.",
+  "تم إرسال عدد كبير من رموز التحقق، يرجى المحاولة بعد قليل.",
 );
 
 export const authAttemptLimiter = createRateLimiter(
   15 * 60 * 1000,
   30,
-  "Too many authentication attempts, please try again later.",
+  "عدد محاولات تسجيل الدخول كبير جداً، يرجى المحاولة لاحقاً.",
 );
 
 export const stopOtpVerifyLimiter = createRateLimiter(
   10 * 60 * 1000,
   20,
-  "Too many verification attempts.",
+  "عدد محاولات التحقق كبير جداً، يرجى المحاولة لاحقاً.",
 );

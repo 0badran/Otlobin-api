@@ -39,6 +39,8 @@ export const platformSettings = pgTable("platform_settings", {
   showDeliveryFeeBeforeCart: boolean("show_delivery_fee_before_cart").notNull().default(false),
   baseDeliveryMinutes: integer("base_delivery_minutes").notNull().default(25),
   extraStopDeliveryMinutes: integer("extra_stop_delivery_minutes").notNull().default(12),
+  /** Extra minutes added to actual road ETA to form the upper bound of the delivery time range. */
+  deliveryTimeBufferMinutes: integer("delivery_time_buffer_minutes").notNull().default(10),
   maxStoreDistanceKm: doublePrecision("max_store_distance_km"),
   /** Days an archived store product is kept before the purge removes it for good. */
   archivedProductRetentionDays: integer("archived_product_retention_days").notNull().default(30),

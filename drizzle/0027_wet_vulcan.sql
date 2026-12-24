@@ -1,0 +1,1 @@
+ALTER TABLE "platform_settings" ADD COLUMN "delivery_time_buffer_minutes" integer DEFAULT 10 NOT NULL;

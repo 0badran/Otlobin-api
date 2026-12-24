@@ -73,7 +73,7 @@ export const cairoDateSchema = z.string().transform((val, ctx) => {
   } catch {
     ctx.addIssue({
       code: "custom",
-      message: "Expected valid ISO 8601 date or datetime",
+      message: "صيغة التاريخ أو الوقت غير صحيحة",
     });
     return z.NEVER;
   }
@@ -82,14 +82,14 @@ export const cairoDateSchema = z.string().transform((val, ctx) => {
 export const egyptPhoneSchema = z
   .string()
   .trim()
-  .regex(/^01[0125]\d{8}$/, "Invalid Egyptian mobile number");
+  .regex(/^01[0125]\d{8}$/, "رقم الهاتف المصري غير صحيح");
 
 export const emailSchema = z
   .string()
   .trim()
   .toLowerCase()
-  .pipe(z.email("Invalid email address"))
-  .refine((val) => val.length <= 160, "Email must be at most 160 characters");
+  .pipe(z.email("البريد الإلكتروني غير صحيح"))
+  .refine((val) => val.length <= 160, "يجب ألا يتجاوز البريد الإلكتروني 160 حرفاً");
 
 export const passwordSchema = z.string().min(6).max(100);
 

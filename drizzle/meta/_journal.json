@@ -183,6 +183,20 @@
       "when": 1797990296743,
       "tag": "0025_common_sentinel",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798073495109,
+      "tag": "0026_remarkable_tempest",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798079242505,
+      "tag": "0027_wet_vulcan",
+      "breakpoints": true
     }
   ]
 }

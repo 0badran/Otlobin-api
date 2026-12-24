@@ -19,15 +19,15 @@ export function badRequest(message: string, code = "BAD_REQUEST", details?: unkn
   return new AppError(400, code, message, details);
 }
 
-export function unauthorized(message = "Authentication required", code = "UNAUTHORIZED"): AppError {
+export function unauthorized(message = "يرجى تسجيل الدخول للمتابعة", code = "UNAUTHORIZED"): AppError {
   return new AppError(401, code, message);
 }
 
-export function forbidden(message = "Access denied", code = "FORBIDDEN"): AppError {
+export function forbidden(message = "ليس لديك صلاحية للقيام بهذا الإجراء", code = "FORBIDDEN"): AppError {
   return new AppError(403, code, message);
 }
 
-export function notFound(message = "Resource not found", code = "NOT_FOUND"): AppError {
+export function notFound(message = "العنصر المطلوب غير موجود", code = "NOT_FOUND"): AppError {
   return new AppError(404, code, message);
 }
 
@@ -36,7 +36,7 @@ export function conflict(message: string, code = "CONFLICT", details?: unknown):
 }
 
 export function serviceUnavailable(
-  message = "Service temporarily unavailable",
+  message = "الخدمة غير متاحة مؤقتاً، يرجى المحاولة لاحقاً",
   code = "SERVICE_UNAVAILABLE",
 ): AppError {
   return new AppError(503, code, message);

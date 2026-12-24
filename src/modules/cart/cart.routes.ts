@@ -57,16 +57,16 @@ cartRouter.post("/items", validate({ body: addCartItemBody }), async (req, res) 
     .innerJoin(storeCategories, eq(stores.categoryId, storeCategories.id))
     .where(eq(productVariants.id, variantId));
 
-  if (!variantRow) throw notFound("Product variant not found");
+  if (!variantRow) throw notFound("المنتج أو الحجم المطلوب غير موجود");
   const { variant, product, store, category } = variantRow;
 
-  if (!store.isApproved) throw badRequest("Store is not available", "STORE_NOT_APPROVED");
+  if (!store.isApproved) throw badRequest("المتجر غير متاح للطلب حالياً", "STORE_NOT_APPROVED");
 
   const openMap = await computeStoreOpenMap(db, [store]);
-  if (!openMap.get(store.id)) throw badRequest("Store is currently closed", "STORE_CLOSED");
+  if (!openMap.get(store.id)) throw badRequest("المتجر مغلق حالياً", "STORE_CLOSED");
 
   if (!isCatalogItemAvailable(product, variant)) {
-    throw badRequest("Product is currently unavailable", "PRODUCT_UNAVAILABLE");
+    throw badRequest("المنتج غير متوفر حالياً", "PRODUCT_UNAVAILABLE");
   }
 
   const cart = await getOrCreateCustomerCart(db, customerId);
@@ -82,14 +82,14 @@ cartRouter.post("/items", validate({ body: addCartItemBody }), async (req, res) 
   if (!existingStoreIds.has(store.id) && existingStoreIds.size > 0) {
     if (!category.allowMultiStop || existingItems.some((i) => !i.allowMultiStop)) {
       throw badRequest(
-        "This store category cannot be combined with other stores in the same order",
+        "لا يمكن دمج هذا التصنيف مع متاجر أخرى في نفس الطلب",
         "MULTI_STOP_NOT_ALLOWED",
       );
     }
   }
   if (!existingStoreIds.has(store.id) && existingStoreIds.size >= settings.maxStoresPerOrder) {
     throw badRequest(
-      `Cannot order from more than ${settings.maxStoresPerOrder} stores in one order`,
+      `لا يمكن الطلب من أكثر من ${settings.maxStoresPerOrder} متاجر في طلب واحد`,
       "MAX_STORES_EXCEEDED",
     );
   }
@@ -99,7 +99,7 @@ cartRouter.post("/items", validate({ body: addCartItemBody }), async (req, res) 
   assertMaxQtyPerOrder(
     product.maxQtyPerOrder,
     newQty,
-    `Maximum allowed quantity per order for this product is ${product.maxQtyPerOrder}`,
+    `الحد الأقصى للكمية المسموح بها من هذا المنتج هو ${product.maxQtyPerOrder}`,
   );
 
   if (existingItem) {
@@ -133,14 +133,14 @@ cartRouter.patch(
     const { quantity, notes } = req.body as z.infer<typeof updateCartItemBody>;
 
     const [cart] = await db.select().from(carts).where(eq(carts.customerId, req.user!.id));
-    if (!cart) throw notFound("Cart not found");
+    if (!cart) throw notFound("السلة غير موجودة");
 
     const [item] = await db
       .select({ cartItem: cartItems, product: products })
       .from(cartItems)
       .innerJoin(products, eq(cartItems.productId, products.id))
       .where(and(eq(cartItems.id, itemId), eq(cartItems.cartId, cart.id)));
-    if (!item) throw notFound("Cart item not found");
+    if (!item) throw notFound("المنتج غير موجود في السلة");
 
     assertMaxQtyPerOrder(item.product.maxQtyPerOrder, quantity);
 
@@ -160,13 +160,13 @@ cartRouter.patch(
 cartRouter.delete("/items/:itemId", validate({ params: cartItemIdParam }), async (req, res) => {
   const itemId = Number(req.params.itemId);
   const [cart] = await db.select().from(carts).where(eq(carts.customerId, req.user!.id));
-  if (!cart) throw notFound("Cart not found");
+  if (!cart) throw notFound("السلة غير موجودة");
 
   const deleted = await db
     .delete(cartItems)
     .where(and(eq(cartItems.id, itemId), eq(cartItems.cartId, cart.id)))
     .returning();
-  if (deleted.length === 0) throw notFound("Cart item not found");
+  if (deleted.length === 0) throw notFound("المنتج غير موجود في السلة");
 
   res.json({ cart: customerCartView(await buildCartPreview(db, req.user!.id)) });
 });

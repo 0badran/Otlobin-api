@@ -9,6 +9,8 @@ import { authAttemptLimiter, otpSendLimiter } from "../../middlewares/rate-limit
 import { validate } from "../../middlewares/validate.middleware.ts";
 import {
   appleLoginBody,
+  customerLoginBody,
+  customerRegisterBody,
   deviceTokenBody,
   googleLoginBody,
   logoutAllBody,
@@ -20,9 +22,11 @@ import {
 import {
   loginCustomerWithApple,
   loginCustomerWithGoogle,
+  loginCustomerWithPassword,
   loginStaffUser,
   logoutCurrentSession,
   logoutOtherSessionsWithPassword,
+  registerCustomer,
   rotateRefreshToken,
   sendCustomerOtp,
   verifyCustomerOtp,
@@ -37,7 +41,7 @@ authRouter.post(
   async (req, res) => {
     const { email } = req.body as z.infer<typeof sendOtpBody>;
     await sendCustomerOtp(email);
-    res.status(200).json({ message: "OTP sent successfully", expiresInSeconds: 300 });
+    res.status(200).json({ message: "تم إرسال رمز التحقق بنجاح", expiresInSeconds: 300 });
   },
 );
 
@@ -47,6 +51,26 @@ authRouter.post(
   validate({ body: verifyOtpBody }),
   async (req, res) => {
     const result = await verifyCustomerOtp(req.body as z.infer<typeof verifyOtpBody>);
+    res.status(200).json(result);
+  },
+);
+
+authRouter.post(
+  "/customer/register",
+  authAttemptLimiter,
+  validate({ body: customerRegisterBody }),
+  async (req, res) => {
+    const result = await registerCustomer(req.body as z.infer<typeof customerRegisterBody>);
+    res.status(201).json(result);
+  },
+);
+
+authRouter.post(
+  "/customer/login",
+  authAttemptLimiter,
+  validate({ body: customerLoginBody }),
+  async (req, res) => {
+    const result = await loginCustomerWithPassword(req.body as z.infer<typeof customerLoginBody>);
     res.status(200).json(result);
   },
 );
@@ -89,7 +113,7 @@ authRouter.post("/refresh", validate({ body: refreshBody }), async (req, res) =>
 
 authRouter.post("/logout", requireAuth, async (req, res) => {
   await logoutCurrentSession(req.user!.id, req.user!.sid);
-  res.status(200).json({ message: "Logged out from current session" });
+  res.status(200).json({ message: "تم تسجيل الخروج من الجلسة الحالية" });
 });
 
 authRouter.post(
@@ -101,7 +125,7 @@ authRouter.post(
   async (req, res) => {
     const { password } = req.body as z.infer<typeof logoutAllBody>;
     await logoutOtherSessionsWithPassword(req.user!.id, req.user!.sid, password);
-    res.status(200).json({ message: "Logged out from all other devices" });
+    res.status(200).json({ message: "تم تسجيل الخروج من جميع الأجهزة الأخرى" });
   },
 );
 
@@ -130,7 +154,7 @@ authRouter.post(
           lastSeenAt: new Date(),
         },
       });
-    res.status(200).json({ message: "Device token registered" });
+    res.status(200).json({ message: "تم تسجيل رمز الجهاز بنجاح" });
   },
 );
 
@@ -142,5 +166,5 @@ authRouter.delete("/device-tokens", requireAuth, async (req, res) => {
       .set({ isActive: false })
       .where(and(eq(deviceTokens.userId, req.user!.id), eq(deviceTokens.token, token)));
   }
-  res.status(200).json({ message: "Device token deactivated" });
+  res.status(200).json({ message: "تم إلغاء تفعيل رمز الجهاز" });
 });

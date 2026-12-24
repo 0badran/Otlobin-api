@@ -24,15 +24,14 @@ import { validate } from "../../middlewares/validate.middleware.ts";
 import {
   announceStopRejection,
   emitAndPushToUser,
-  notifyCustomerItemDecisionRequired,
   notifyCustomerItemDecisionResolved,
+  notifyCustomerOrderCancelled,
   notifyCustomerStoreRemoved,
   notifyOrderAvailableForDispatch,
 } from "../../services/notification.service.ts";
 import { rejectStopWithReplacement } from "../orders/replacement.service.ts";
 import {
   applyStopItemUnavailability,
-  forceRefundPendingItemsForStop,
   recomputeStopTotals,
   type UnavailabilityOutcome,
 } from "../../services/substitution.service.ts";
@@ -143,22 +142,6 @@ async function announceItemOutcomes(input: {
   stopId: number;
   outcome: UnavailabilityOutcome;
 }) {
-  for (const pending of input.outcome.pending) {
-    await notifyCustomerItemDecisionRequired({
-      customerId: input.order.customerId,
-      parentOrderId: input.order.id,
-      orderNumber: input.order.orderNumber,
-      stopId: input.stopId,
-      substitutionId: pending.substitutionId,
-      itemName: pending.itemName,
-      storeName: input.storeName,
-      substituteName: pending.substituteName,
-      substituteUnitPricePiasters: pending.substituteUnitPricePiasters,
-      originalUnitPricePiasters: pending.originalUnitPricePiasters,
-      expiresAt: pending.expiresAt,
-    });
-  }
-
   for (const applied of input.outcome.applied) {
     await notifyCustomerItemDecisionResolved({
       customerId: input.order.customerId,
@@ -301,7 +284,7 @@ storeStopsRouter.post(
         fromStatus: stop.status,
         toStatus: STOP_STATUSES.ACCEPTED,
         note: unavailability
-          ? `Accepted with ${unavailability.applied.length + unavailability.refunded.length + unavailability.pending.length} item(s) unavailable`
+          ? `Accepted with ${unavailability.applied.length + unavailability.refunded.length} item(s) unavailable`
           : "Accepted in full",
       });
 
@@ -417,7 +400,7 @@ storeStopsRouter.post(
         note: dropped
           ? `Store ${storeName} came up short on every item`
           : `Store ${storeName} reported a shortage`,
-        cancelReason: "No store could supply the order",
+        cancelReason: "Every item was unavailable after acceptance",
         now,
       });
 
@@ -433,15 +416,13 @@ storeStopsRouter.post(
 
     if (outcome.dropped) {
       if (outcome.sync.newStatus === PARENT_ORDER_STATUSES.CANCELLED) {
-        await emitAndPushToUser(
-          outcome.sync.order.customerId,
-          "order:cancelled",
-          { parentOrderId: outcome.sync.order.id, status: outcome.sync.newStatus },
-          {
-            title: "Otlob In - تم إلغاء الطلب",
-            body: `لم يتمكن أي محل من توفير طلبك ${outcome.sync.order.orderNumber}؛ تم إلغاء الطلب.`,
-          },
-        );
+        await notifyCustomerOrderCancelled({
+          customerId: outcome.sync.order.customerId,
+          parentOrderId: outcome.sync.order.id,
+          orderNumber: outcome.sync.order.orderNumber,
+          status: outcome.sync.newStatus,
+          cancelReason: outcome.sync.order.cancelReason,
+        });
       } else {
         await notifyCustomerStoreRemoved({
           customerId: outcome.sync.order.customerId,
@@ -559,18 +540,29 @@ storeStopsRouter.post(
         actorUserId: req.user!.id,
         actorRole: req.user!.role,
         note: reason ?? "Emergency cancel",
+        cancelReason: reason ?? "Emergency store cancellation",
       });
     });
 
-    await emitAndPushToUser(
-      outcome.order.customerId,
-      "order:updated",
-      { parentOrderId: outcome.order.id, status: outcome.newStatus },
-      {
-        title: "Otlob In - تحديث على طلبك",
-        body: `حدث إلغاء طارئ في أحد المحلات؛ تم تحديث الفاتورة إلى ${outcome.order.totalCustomerDuePiasters / 100} ج.`,
-      },
-    );
+    if (outcome.newStatus === PARENT_ORDER_STATUSES.CANCELLED) {
+      await notifyCustomerOrderCancelled({
+        customerId: outcome.order.customerId,
+        parentOrderId: outcome.order.id,
+        orderNumber: outcome.order.orderNumber,
+        status: outcome.newStatus,
+        cancelReason: outcome.order.cancelReason,
+      });
+    } else {
+      await emitAndPushToUser(
+        outcome.order.customerId,
+        "order:updated",
+        { parentOrderId: outcome.order.id, status: outcome.newStatus },
+        {
+          title: "Otlob In - تحديث على طلبك",
+          body: `حدث إلغاء طارئ في أحد المحلات؛ تم تحديث الفاتورة إلى ${outcome.order.totalCustomerDuePiasters / 100} ج.`,
+        },
+      );
+    }
 
     if (outcome.order.driverId) {
       await emitAndPushToUser(outcome.order.driverId, "order:updated", {
@@ -601,10 +593,6 @@ storeStopsRouter.post(
 
       const now = new Date();
       const otp = await verifyStopOtpRecord(tx, stopId, OTP_TYPES.PICKUP, code, now);
-
-      // An item whose fate was still open cannot be paid for. At handover it becomes a refund, so the
-      // payout below is computed on what the store actually supplied.
-      await forceRefundPendingItemsForStop(tx, stopId, now);
       const [payoutStop] = await tx
         .select({ driverPayStorePiasters: orderStops.driverPayStorePiasters })
         .from(orderStops)

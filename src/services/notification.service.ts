@@ -511,6 +511,75 @@ export async function notifyCustomerStoreRemoved(input: {
   );
 }
 
+const CANCEL_REASON_LABELS_AR: Record<string, string> = {
+  "Cancelled by customer": "تم الإلغاء بناءً على طلبك",
+  "Customer cancelled the last store on the order": "تم إلغاء آخر متجر في الطلب بناءً على طلبك",
+  "No store could supply the order": "لم يتمكن أي متجر من توفير أصناف الطلب",
+  "Store rejected the order": "تعذر قبول الطلب من المتجر",
+  "Emergency store cancellation": "إلغاء طارئ من المتجر",
+  "Every item was unavailable after acceptance": "عدم توفر جميع الأصناف في المتجر",
+};
+
+/**
+ * Translates known internal English cancellation reasons into clear Arabic text while preserving
+ * any custom reason written by the customer or store as-is.
+ */
+export function formatCancelReasonAr(reason: string | null | undefined): string {
+  const trimmed = reason?.trim();
+  if (!trimmed) {
+    return "لم يتم تحديد سبب";
+  }
+  const exact = CANCEL_REASON_LABELS_AR[trimmed];
+  if (exact) {
+    return exact;
+  }
+  if (/^No answer within \d+ minutes$/i.test(trimmed)) {
+    return "انتهت مهلة رد المتجر دون تأكيد";
+  }
+  return trimmed;
+}
+
+export interface CustomerOrderCancelledNotice {
+  customerId: number;
+  parentOrderId: number;
+  orderNumber: string;
+  status: string;
+  cancelReason: string | null;
+}
+
+/**
+ * Builds the socket/FCM payload and Arabic notification text for a cancelled order.
+ */
+export function buildCustomerOrderCancelledAnnouncement(input: CustomerOrderCancelledNotice) {
+  const reasonAr = formatCancelReasonAr(input.cancelReason);
+  return {
+    payload: {
+      parentOrderId: input.parentOrderId,
+      orderNumber: input.orderNumber,
+      status: input.status,
+      displayStatus: "cancelled",
+      reason: reasonAr,
+    },
+    title: "Otlob In - تم إلغاء الطلب",
+    body: `تم إلغاء طلبك ${input.orderNumber} (الحالة: ملغي). السبب: ${reasonAr}`,
+  };
+}
+
+/**
+ * Sends an instant cancellation notification (Socket.io + high-priority FCM push + persisted
+ * notifications row) to the customer with the order's status and Arabic reason.
+ */
+export async function notifyCustomerOrderCancelled(
+  input: CustomerOrderCancelledNotice,
+): Promise<void> {
+  const { payload, title, body } = buildCustomerOrderCancelledAnnouncement(input);
+  await emitAndPushToUser(input.customerId, "order:cancelled", payload, {
+    title,
+    body,
+    highPrioritySound: true,
+  });
+}
+
 export interface StopRejectionAnnouncement {
   order: {
     id: number;
@@ -520,6 +589,7 @@ export interface StopRejectionAnnouncement {
     totalDriverPayStoresPiasters: number;
     totalCustomerDuePiasters: number;
     addressSnapshot: AddressSnapshot | null;
+    cancelReason: string | null;
   };
   newStatus: string;
   oldStoreName: string;
@@ -558,15 +628,13 @@ export async function announceStopRejection(rejection: StopRejectionAnnouncement
       newStoreName: rejection.replacement.storeName,
     });
   } else if (rejection.orderCancelled) {
-    await emitAndPushToUser(
-      rejection.order.customerId,
-      "order:cancelled",
-      { parentOrderId: rejection.order.id, status: rejection.newStatus },
-      {
-        title: "Otlob In - تم إلغاء الطلب",
-        body: `لم يتمكن أي محل من توفير طلبك ${rejection.order.orderNumber}؛ تم إلغاء الطلب.`,
-      },
-    );
+    await notifyCustomerOrderCancelled({
+      customerId: rejection.order.customerId,
+      parentOrderId: rejection.order.id,
+      orderNumber: rejection.order.orderNumber,
+      status: rejection.newStatus,
+      cancelReason: rejection.order.cancelReason,
+    });
   } else {
     await notifyCustomerStoreRemoved({
       customerId: rejection.order.customerId,

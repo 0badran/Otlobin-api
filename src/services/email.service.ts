@@ -4,7 +4,7 @@ import { env } from "../config/env.ts";
 import { serviceUnavailable } from "../utils/errors.ts";
 import { logger } from "./notification.service.ts";
 
-export type EmailOtpPurpose = "auth" | "email_change";
+export type EmailOtpPurpose = "auth" | "register" | "email_change";
 
 let cachedTransporter: Transporter | null = null;
 
@@ -32,14 +32,23 @@ function getTransporter(): Transporter {
 }
 
 function buildOtpEmailContent(code: string, purpose: EmailOtpPurpose) {
-  const isChange = purpose === "email_change";
-  const subject = isChange
-    ? `رمز تأكيد تغيير البريد الإلكتروني - ${BRAND_NAME}`
-    : `رمز تسجيل الدخول - ${BRAND_NAME}`;
-  const heading = isChange ? "تأكيد البريد الإلكتروني الجديد" : "تسجيل الدخول إلى حسابك";
-  const description = isChange
-    ? "استخدم الرمز التالي لتأكيد تغيير البريد الإلكتروني لحسابك:"
-    : "استخدم الرمز التالي لإتمام تسجيل الدخول إلى حسابك:";
+  let subject: string;
+  let heading: string;
+  let description: string;
+
+  if (purpose === "email_change") {
+    subject = `رمز تأكيد تغيير البريد الإلكتروني - ${BRAND_NAME}`;
+    heading = "تأكيد البريد الإلكتروني الجديد";
+    description = "استخدم الرمز التالي لتأكيد تغيير البريد الإلكتروني لحسابك:";
+  } else if (purpose === "register") {
+    subject = `رمز تأكيد البريد الإلكتروني - ${BRAND_NAME}`;
+    heading = "تأكيد البريد الإلكتروني";
+    description = "استخدم الرمز التالي لتأكيد بريدك الإلكتروني ومتابعة إنشاء حسابك:";
+  } else {
+    subject = `رمز تسجيل الدخول - ${BRAND_NAME}`;
+    heading = "تسجيل الدخول إلى حسابك";
+    description = "استخدم الرمز التالي لإتمام تسجيل الدخول إلى حسابك:";
+  }
 
   const text = `${heading}\n${description}\n\n${code}\n\nالرمز صالح لمدة 5 دقائق. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.`;
 
@@ -73,7 +82,7 @@ export async function sendEmailOtp(
 ): Promise<void> {
   if (!isEmailSenderConfigured()) {
     if (env.NODE_ENV === "production") {
-      throw serviceUnavailable("Email sender is not configured", "EMAIL_NOT_CONFIGURED");
+      throw serviceUnavailable("خدمة إرسال البريد الإلكتروني غير متاحة حالياً", "EMAIL_NOT_CONFIGURED");
     }
     logger.warn(
       { email, code, purpose, brand: BRAND_NAME },

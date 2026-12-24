@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { USER_ROLES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
@@ -17,6 +18,7 @@ export interface CustomerProfile {
   email: string | null;
   phone: string | null;
   avatarUrl: string | null;
+  hasPassword: boolean;
   createdAt: Date;
   unpaidDebtPiasters: number;
   ordersCount: number;
@@ -28,7 +30,7 @@ export async function getCustomerProfile(customerId: number): Promise<CustomerPr
     .from(users)
     .where(and(eq(users.id, customerId), eq(users.role, USER_ROLES.CUSTOMER)));
   if (!customer) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
 
   const [orders] = await db
@@ -42,6 +44,7 @@ export async function getCustomerProfile(customerId: number): Promise<CustomerPr
     email: customer.email,
     phone: customer.phone,
     avatarUrl: customer.avatarUrl,
+    hasPassword: Boolean(customer.passwordHash),
     createdAt: customer.createdAt,
     unpaidDebtPiasters: customer.unpaidDebtPiasters,
     ordersCount: Number(orders?.total ?? 0),
@@ -58,7 +61,7 @@ export async function updateCustomerName(
     .where(and(eq(users.id, customerId), eq(users.role, USER_ROLES.CUSTOMER)))
     .returning();
   if (!updated) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
   return getCustomerProfile(customerId);
 }
@@ -73,15 +76,15 @@ export async function requestEmailChange(customerId: number, newEmail: string): 
     .from(users)
     .where(and(eq(users.id, customerId), eq(users.role, USER_ROLES.CUSTOMER)));
   if (!customer) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
   if (customer.email === newEmail) {
-    throw badRequest("That is already the email on this account", "EMAIL_UNCHANGED");
+    throw badRequest("هذا البريد الإلكتروني مسجل بالفعل على حسابك", "EMAIL_UNCHANGED");
   }
 
   const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.email, newEmail));
   if (taken) {
-    throw conflict("Email address is already registered", "EMAIL_TAKEN");
+    throw conflict("هذا البريد الإلكتروني مستخدم في حساب آخر", "EMAIL_TAKEN");
   }
 
   const code = generateNumericOtp(6);
@@ -107,10 +110,10 @@ export async function confirmEmailChange(
     .from(users)
     .where(and(eq(users.id, customerId), eq(users.role, USER_ROLES.CUSTOMER)));
   if (!customer) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
   if (customer.email === newEmail) {
-    throw badRequest("That is already the email on this account", "EMAIL_UNCHANGED");
+    throw badRequest("هذا البريد الإلكتروني مسجل بالفعل على حسابك", "EMAIL_UNCHANGED");
   }
 
   const [otp] = await db
@@ -127,20 +130,20 @@ export async function confirmEmailChange(
     .limit(1);
 
   if (!otp) {
-    throw badRequest("No active code for this email address", "OTP_NOT_FOUND");
+    throw badRequest("لا يوجد رمز تحقق نشط لهذا البريد الإلكتروني", "OTP_NOT_FOUND");
   }
   if (otp.expiresAt.getTime() <= Date.now()) {
-    throw badRequest("The code has expired", "OTP_EXPIRED");
+    throw badRequest("انتهت صلاحية رمز التحقق", "OTP_EXPIRED");
   }
   if (otp.attempts >= 5) {
-    throw badRequest("Maximum attempts exceeded", "OTP_LOCKED");
+    throw badRequest("تم تجاوز الحد الأقصى لمحاولات إدخال الرمز، يرجى طلب رمز جديد", "OTP_LOCKED");
   }
   if (!verifyOtpHash(code, newEmail, otp.codeHash)) {
     await db
       .update(otpCodes)
       .set({ attempts: otp.attempts + 1 })
       .where(eq(otpCodes.id, otp.id));
-    throw badRequest("Invalid code", "INVALID_OTP");
+    throw badRequest("رمز التحقق غير صحيح", "INVALID_OTP");
   }
 
   await db.transaction(async (tx) => {
@@ -150,7 +153,7 @@ export async function confirmEmailChange(
       .where(eq(users.email, newEmail))
       .for("update");
     if (taken && taken.id !== customerId) {
-      throw conflict("Email address is already registered", "EMAIL_TAKEN");
+      throw conflict("هذا البريد الإلكتروني مستخدم في حساب آخر", "EMAIL_TAKEN");
     }
 
     await tx
@@ -169,17 +172,30 @@ export async function confirmEmailChange(
  * from then on. A hard delete would have to move or null out every one of those references, and the
  * money rows are not the customer's to erase.
  */
-export async function closeCustomerAccount(customerId: number): Promise<void> {
+export async function closeCustomerAccount(
+  customerId: number,
+  password?: string,
+): Promise<void> {
   const [customer] = await db
     .select()
     .from(users)
     .where(and(eq(users.id, customerId), eq(users.role, USER_ROLES.CUSTOMER)));
   if (!customer) {
-    throw notFound("Customer not found");
+    throw notFound("الحساب غير موجود");
   }
   if (!customer.isActive) {
     // Already closed: the sessions are dead either way, so this answers the same instead of failing.
     return;
+  }
+
+  if (customer.passwordHash) {
+    if (!password) {
+      throw badRequest("يرجى إدخال كلمة المرور لتأكيد إغلاق الحساب", "PASSWORD_REQUIRED");
+    }
+    const matches = await bcrypt.compare(password, customer.passwordHash);
+    if (!matches) {
+      throw badRequest("كلمة المرور غير صحيحة", "INVALID_PASSWORD");
+    }
   }
 
   const now = new Date();

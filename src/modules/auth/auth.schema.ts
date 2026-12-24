@@ -10,8 +10,21 @@ export const sendOtpBody = z.object({
 
 export const verifyOtpBody = z.object({
   email: emailSchema,
-  code: z.string().trim().regex(/^\d{6}$/, "OTP must be 6 digits"),
-  name: z.string().trim().min(2).max(120).optional(),
+  code: z.string().trim().regex(/^\d{6}$/, "يجب أن يتكون رمز التحقق من 6 أرقام"),
+  deviceLabel: z.string().trim().max(120).optional(),
+});
+
+export const customerRegisterBody = z.object({
+  email: emailSchema,
+  name: z.string().trim().min(2).max(120),
+  password: passwordSchema,
+  registrationToken: z.string().trim().min(20),
+  deviceLabel: z.string().trim().max(120).optional(),
+});
+
+export const customerLoginBody = z.object({
+  email: emailSchema,
+  password: passwordSchema,
   deviceLabel: z.string().trim().max(120).optional(),
 });
 

@@ -38,7 +38,7 @@ export const listStoresQuery = z
     lng: z.coerce.number().min(-180).max(180).optional(),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
-    message: "Both lat and lng must be provided together",
+    message: "يجب إرسال خط العرض وخط الطول معاً",
     path: ["lng"],
   });
 
@@ -50,14 +50,31 @@ export const homeQuery = z
     featuredLimit: z.coerce.number().int().min(1).max(50).default(10),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
-    message: "Both lat and lng must be provided together",
+    message: "يجب إرسال خط العرض وخط الطول معاً",
     path: ["lng"],
   });
 
-export const storeProductsQuery = z.object({
-  subCategoryId: z.coerce.number().int().positive().optional(),
-  search: z.string().trim().optional(),
-});
+export const optionalCoordsQuery = z
+  .object({
+    lat: z.coerce.number().min(-90).max(90).optional(),
+    lng: z.coerce.number().min(-180).max(180).optional(),
+  })
+  .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
+    message: "يجب إرسال خط العرض وخط الطول معاً",
+    path: ["lng"],
+  });
+
+export const storeProductsQuery = z
+  .object({
+    subCategoryId: z.coerce.number().int().positive().optional(),
+    search: z.string().trim().optional(),
+    lat: z.coerce.number().min(-90).max(90).optional(),
+    lng: z.coerce.number().min(-180).max(180).optional(),
+  })
+  .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
+    message: "يجب إرسال خط العرض وخط الطول معاً",
+    path: ["lng"],
+  });
 
 export const globalSearchQuery = z.object({
   q: z.string().trim().min(1),
@@ -74,5 +91,9 @@ export const emailChangeRequestBody = z.object({
 
 export const emailChangeVerifyBody = z.object({
   email: emailSchema,
-  code: z.string().trim().regex(/^\d{6}$/, "Code must be 6 digits"),
+  code: z.string().trim().regex(/^\d{6}$/, "يجب أن يتكون الرمز من 6 أرقام"),
+});
+
+export const closeAccountBody = z.object({
+  password: z.string().min(1).max(100).optional(),
 });

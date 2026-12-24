@@ -71,7 +71,6 @@ export type MasterProductStatus = (typeof MASTER_PRODUCT_STATUSES)[keyof typeof 
 
 export const PARENT_ORDER_STATUSES = {
   AWAITING_STORES: "awaiting_stores",
-  AWAITING_CUSTOMER_ACTION: "awaiting_customer_action",
   READY_FOR_DRIVER: "ready_for_driver",
   DRIVER_ASSIGNED: "driver_assigned",
   IN_PICKUP: "in_pickup",
@@ -85,7 +84,6 @@ export type ParentOrderStatus = (typeof PARENT_ORDER_STATUSES)[keyof typeof PARE
 
 export const CUSTOMER_DISPLAY_STATUSES = {
   AWAITING_STORES: "awaiting_stores",
-  ACTION_REQUIRED: "action_required",
   PREPARING_ORDER: "preparing_order",
   OUT_FOR_DELIVERY: "out_for_delivery",
   DELIVERED: "delivered",
@@ -98,7 +96,6 @@ export type CustomerDisplayStatus = (typeof CUSTOMER_DISPLAY_STATUSES)[keyof typ
 export const STOP_STATUSES = {
   AWAITING_STORE: "awaiting_store",
   ACCEPTED: "accepted",
-  AWAITING_CUSTOMER_ACTION: "awaiting_customer_action",
   REJECTED: "rejected",
   TIMED_OUT: "timed_out",
   DRIVER_ARRIVED: "driver_arrived",
@@ -122,19 +119,16 @@ export type AutoResolutionMode = (typeof AUTO_RESOLUTION_MODES)[keyof typeof AUT
  * order so the platform never has to ask the same question again.
  */
 export const SUBSTITUTION_PREFERENCES = {
-  SUBSTITUTE: "substitute",
   REFUND: "refund",
-  ASK: "ask",
+  SUBSTITUTE: "substitute",
 } as const;
 export type SubstitutionPreference =
   (typeof SUBSTITUTION_PREFERENCES)[keyof typeof SUBSTITUTION_PREFERENCES];
 
 /**
- * Life of one item decision. Pending only exists for the "ask" preference: the order keeps moving
- * while the customer decides, and the decision expires into a refund.
+ * Life of one item decision: applied automatically with the substitute, or refunded.
  */
 export const SUBSTITUTION_DECISION_STATUSES = {
-  PENDING: "pending",
   APPLIED: "applied",
   REFUNDED: "refunded",
 } as const;

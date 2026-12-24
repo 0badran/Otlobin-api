@@ -4,6 +4,7 @@ import express from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import swaggerUi from "swagger-ui-express";
+import { z } from "zod";
 import { env, getCorsOrigin } from "./config/env.ts";
 import { buildOpenApiSpec } from "./docs/openapi.ts";
 import { errorHandler, notFoundHandler } from "./middlewares/error.middleware.ts";
@@ -20,6 +21,7 @@ import { storeRouter } from "./modules/store/index.ts";
 import { logger } from "./services/notification.service.ts";
 
 export function createApp() {
+  z.config(z.locales.ar());
   const app = express();
 
   fs.mkdirSync(env.UPLOAD_DIR, { recursive: true });

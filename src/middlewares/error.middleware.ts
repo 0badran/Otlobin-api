@@ -7,7 +7,7 @@ export function notFoundHandler(_req: Request, res: Response): void {
   res.status(404).json({
     error: {
       code: "ROUTE_NOT_FOUND",
-      message: "Endpoint not found",
+      message: "المسار المطلوب غير موجود",
     },
   });
 }
@@ -47,7 +47,7 @@ export function errorHandler(
     res.status(400).json({
       error: {
         code: "UPLOAD_ERROR",
-        message: err.code === "LIMIT_FILE_SIZE" ? "Image exceeds 5MB limit" : err.message,
+        message: err.code === "LIMIT_FILE_SIZE" ? "حجم الصورة يتجاوز الحد المسموح به (5 ميجابايت)" : err.message,
       },
     });
     return;
@@ -67,7 +67,7 @@ export function errorHandler(
     res.status(409).json({
       error: {
         code: "DUPLICATE_RESOURCE",
-        message: "Resource already exists",
+        message: "هذا العنصر مسجل بالفعل",
       },
     });
     return;
@@ -76,7 +76,7 @@ export function errorHandler(
     res.status(400).json({
       error: {
         code: "CONSTRAINT_VIOLATION",
-        message: "Request violates a database constraint",
+        message: "البيانات المدخلة غير صالحة",
       },
     });
     return;
@@ -86,7 +86,7 @@ export function errorHandler(
   res.status(500).json({
     error: {
       code: "INTERNAL_SERVER_ERROR",
-      message: "An unexpected error occurred",
+      message: "حدث خطأ غير متوقع، يرجى المحاولة لاحقاً",
     },
   });
 }

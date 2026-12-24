@@ -16,21 +16,21 @@ export function validate(schemas: ValidationSchemas) {
     if (schemas.params) {
       const parsed = schemas.params.safeParse(req.params);
       if (!parsed.success) {
-        throw badRequest("Invalid route parameters", "VALIDATION_ERROR", parsed.error.flatten());
+        throw badRequest("البيانات المدخلة غير صحيحة", "VALIDATION_ERROR", parsed.error.flatten());
       }
       req.params = parsed.data as Record<string, string>;
     }
     if (schemas.query) {
       const parsed = schemas.query.safeParse(req.query);
       if (!parsed.success) {
-        throw badRequest("Invalid query parameters", "VALIDATION_ERROR", parsed.error.flatten());
+        throw badRequest("البيانات المدخلة غير صحيحة", "VALIDATION_ERROR", parsed.error.flatten());
       }
       req.validatedQuery = parsed.data;
     }
     if (schemas.body) {
       const parsed = schemas.body.safeParse(req.body);
       if (!parsed.success) {
-        throw badRequest("Invalid request body", "VALIDATION_ERROR", parsed.error.flatten());
+        throw badRequest("البيانات المدخلة غير صحيحة", "VALIDATION_ERROR", parsed.error.flatten());
       }
       req.body = parsed.data;
     }

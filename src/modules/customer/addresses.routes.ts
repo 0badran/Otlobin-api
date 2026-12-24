@@ -17,7 +17,7 @@ async function ensureActiveDeliveryArea(areaId: number) {
     .select()
     .from(deliveryAreas)
     .where(and(eq(deliveryAreas.id, areaId), eq(deliveryAreas.isActive, true)));
-  if (!area) throw badRequest("Invalid or inactive delivery area", "INVALID_AREA");
+  if (!area) throw badRequest("منطقة التوصيل غير متاحة حالياً", "INVALID_AREA");
   return area;
 }
 
@@ -127,7 +127,7 @@ addressesRouter.patch(
       .select()
       .from(addresses)
       .where(and(eq(addresses.id, addressId), eq(addresses.userId, req.user!.id)));
-    if (!existing) throw notFound("Address not found");
+    if (!existing) throw notFound("العنوان غير موجود");
 
     if (body.areaId) {
       await ensureActiveDeliveryArea(body.areaId);
@@ -160,7 +160,7 @@ addressesRouter.delete(
       .delete(addresses)
       .where(and(eq(addresses.id, addressId), eq(addresses.userId, req.user!.id)))
       .returning();
-    if (deleted.length === 0) throw notFound("Address not found");
-    res.json({ message: "Address deleted" });
+    if (deleted.length === 0) throw notFound("العنوان غير موجود");
+    res.json({ message: "تم حذف العنوان بنجاح" });
   },
 );

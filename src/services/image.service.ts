@@ -17,11 +17,11 @@ export async function saveCompressedImage(
   try {
     metadata = await sharp(buffer).metadata();
   } catch {
-    throw badRequest("Invalid or corrupted image file", "INVALID_IMAGE");
+    throw badRequest("ملف الصورة غير صالح أو تالف", "INVALID_IMAGE");
   }
 
   if (!metadata.format || !["jpeg", "jpg", "png", "webp"].includes(metadata.format)) {
-    throw badRequest("Only JPEG, PNG, and WebP images are allowed", "UNSUPPORTED_IMAGE_FORMAT");
+    throw badRequest("يُسمح فقط برفع صور بصيغة JPEG أو PNG أو WebP", "UNSUPPORTED_IMAGE_FORMAT");
   }
 
   const targetDir = path.join(env.UPLOAD_DIR, subFolder);

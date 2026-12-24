@@ -14,8 +14,10 @@ import {
 import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
+import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { saveCompressedImage } from "../../services/image.service.ts";
 import { isStopDropped } from "../../services/order-lifecycle.service.ts";
+import { buildEtaRangeMinutes, getRoadRoute } from "../../services/routing.service.ts";
 import { getSocketIO } from "../../realtime/socket.ts";
 import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
@@ -63,7 +65,10 @@ driverRouter.post("/location", validate({ body: driverLocationBody }), async (re
     .returning();
 
   const activeOrders = await db
-    .select({ id: parentOrders.id })
+    .select({
+      id: parentOrders.id,
+      addressSnapshot: parentOrders.addressSnapshot,
+    })
     .from(parentOrders)
     .where(
       and(
@@ -77,15 +82,31 @@ driverRouter.post("/location", validate({ body: driverLocationBody }), async (re
     );
 
   const io = getSocketIO();
-  if (io) {
-    for (const o of activeOrders) {
-      io.to(`order:${o.id}`).emit("driver:location_updated", {
-        parentOrderId: o.id,
-        lat,
-        lng,
-        updatedAt: now.toISOString(),
-      });
-    }
+  if (io && activeOrders.length > 0) {
+    const settings = await getPlatformSettingsRow();
+    const updatedAt = now.toISOString();
+    await Promise.all(
+      activeOrders.map(async (o) => {
+        // Live route calculation without cache so the customer sees real-time distance and ETA.
+        const route = await getRoadRoute(
+          { lat, lng },
+          { lat: o.addressSnapshot.lat, lng: o.addressSnapshot.lng },
+        );
+        io.to(`order:${o.id}`).emit("driver:location_updated", {
+          parentOrderId: o.id,
+          lat,
+          lng,
+          distanceMode: "driver_to_customer",
+          distanceMeters: route.distanceMeters,
+          durationSeconds: route.durationSeconds,
+          etaRangeMinutes: buildEtaRangeMinutes(
+            route.durationSeconds,
+            settings.deliveryTimeBufferMinutes,
+          ),
+          updatedAt,
+        });
+      }),
+    );
   }
   res.json({ driverProfile: profile });
 });

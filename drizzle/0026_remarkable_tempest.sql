@@ -1,0 +1,1 @@
+ALTER TABLE "parent_orders" ALTER COLUMN "substitution_preference" SET DEFAULT 'refund';

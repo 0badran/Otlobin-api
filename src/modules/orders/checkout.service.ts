@@ -5,7 +5,6 @@ import {
   PARENT_ORDER_STATUSES,
   STOP_CANCEL_REASONS,
   STOP_STATUSES,
-  SUBSTITUTION_DECISION_STATUSES,
   SUBSTITUTION_PREFERENCES,
   USER_ROLES,
   type SubstitutionPreference,
@@ -18,7 +17,6 @@ import {
   deliveryAreas,
   deliveryZones,
   financialLedger,
-  orderItemSubstitutions,
   orderItems,
   orderStatusHistory,
   orderStops,
@@ -35,6 +33,7 @@ import {
 import {
   emitAndPushToStore,
   emitAndPushToUser,
+  notifyCustomerOrderCancelled,
   notifyStoreNewStop,
 } from "../../services/notification.service.ts";
 import {
@@ -48,6 +47,7 @@ import {
 } from "../../services/order-lifecycle.service.ts";
 import { badRequest, conflict, forbidden, notFound } from "../../utils/errors.ts";
 import { formatStopCode, generateOrderNumber } from "../../utils/order-code.ts";
+import { isTerminalTrackingStatus } from "./order-tracking.service.ts";
 
 export interface CheckoutResult {
   order: ReturnType<typeof customerOrderView>;
@@ -108,7 +108,7 @@ async function replayIdempotentCheckout(
 
   if (!sameRequest || (cartLines.length > 0 && !sameCart)) {
     throw conflict(
-      "This idempotency key was already used for a different order",
+      "تم استخدام مفتاح منع التكرار هذا لطلب مختلف بالفعل",
       "IDEMPOTENCY_KEY_REUSED",
     );
   }
@@ -137,7 +137,7 @@ function isIdempotencyConflict(error: unknown): boolean {
 export async function checkoutCustomerOrder(
   customerId: number,
   addressId: number,
-  substitutionPreference: SubstitutionPreference = SUBSTITUTION_PREFERENCES.ASK,
+  substitutionPreference: SubstitutionPreference = SUBSTITUTION_PREFERENCES.REFUND,
   idempotencyKey?: string,
 ): Promise<CheckoutResult> {
   if (idempotencyKey) {
@@ -165,10 +165,10 @@ export async function checkoutCustomerOrder(
         .where(eq(users.id, customerId))
         .for("update");
       if (!lockedCustomer || lockedCustomer.isBanned) {
-        throw forbidden("Account is banned or unavailable", "ACCOUNT_BANNED");
+        throw forbidden("تم إيقاف هذا الحساب أو لم يعد متاحاً", "ACCOUNT_BANNED");
       }
       if (lockedCustomer.isCodBlocked) {
-        throw forbidden("Cash on delivery is disabled for this account", "COD_BLOCKED");
+        throw forbidden("الدفع عند الاستلام غير متاح لهذا الحساب", "COD_BLOCKED");
       }
 
       const [addrRow] = await tx
@@ -179,34 +179,34 @@ export async function checkoutCustomerOrder(
         .where(and(eq(addresses.id, addressId), eq(addresses.userId, customerId)));
 
       if (!addrRow || !addrRow.area.isActive || !addrRow.zone.isActive) {
-        throw badRequest("Invalid or inactive delivery address", "INVALID_ADDRESS");
+        throw badRequest("عنوان التوصيل غير صالح أو خارج نطاق التغطية", "INVALID_ADDRESS");
       }
       if (!addrRow.address.phone) {
         throw badRequest(
-          "A phone number is required on the delivery address",
+          "يرجى إضافة رقم هاتف على عنوان التوصيل",
           "ADDRESS_PHONE_REQUIRED",
         );
       }
 
       const preview = await buildCartPreview(tx, customerId, addressId);
-      if (preview.stores.length === 0) throw badRequest("Cart is empty", "EMPTY_CART");
+      if (preview.stores.length === 0) throw badRequest("السلة فارغة", "EMPTY_CART");
 
       const settings = await getPlatformSettingsRow(tx);
       if (preview.stores.length > settings.maxStoresPerOrder) {
         throw badRequest(
-          `Maximum ${settings.maxStoresPerOrder} stores allowed per order`,
+          `لا يمكن الطلب من أكثر من ${settings.maxStoresPerOrder} متاجر في طلب واحد`,
           "MAX_STORES_EXCEEDED",
         );
       }
 
       for (const storeGroup of preview.stores) {
         if (!storeGroup.isCurrentlyOpen) {
-          throw badRequest(`Store "${storeGroup.storeName}" is currently closed`, "STORE_CLOSED");
+          throw badRequest(`المتجر "${storeGroup.storeName}" مغلق حالياً`, "STORE_CLOSED");
         }
         const unavailableItem = storeGroup.items.find((i) => !i.isAvailable);
         if (unavailableItem) {
           throw badRequest(
-            `Product "${unavailableItem.productName}" is no longer available`,
+            `المنتج "${unavailableItem.productName}" لم يعد متوفراً`,
             "PRODUCT_UNAVAILABLE",
           );
         }
@@ -214,13 +214,13 @@ export async function checkoutCustomerOrder(
 
       if (!preview.minOrderCheck.satisfied) {
         throw badRequest(
-          `Minimum order subtotal is ${Math.round((preview.minOrderCheck.minAmountPiasters ?? 0) / 100)} EGP`,
+          `الحد الأدنى لقيمة الطلب هو ${Math.round((preview.minOrderCheck.minAmountPiasters ?? 0) / 100)} جنيه`,
           "MIN_ORDER_NOT_MET",
         );
       }
       if (!preview.maxOrderCheck.satisfied) {
         throw badRequest(
-          `Maximum order subtotal is ${Math.round((preview.maxOrderCheck.maxAmountPiasters ?? 0) / 100)} EGP`,
+          `الحد الأقصى لقيمة الطلب هو ${Math.round((preview.maxOrderCheck.maxAmountPiasters ?? 0) / 100)} جنيه`,
           "MAX_ORDER_EXCEEDED",
         );
       }
@@ -383,47 +383,32 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
     .orderBy(asc(orderStops.sequenceOrder));
 
   const stopIds = stopRows.map((s) => s.stop.id);
-  const items =
+  const [items, driverRow] = await Promise.all([
     stopIds.length > 0
-      ? await db.select().from(orderItems).where(inArray(orderItems.orderStopId, stopIds))
-      : [];
+      ? db.select().from(orderItems).where(inArray(orderItems.orderStopId, stopIds))
+      : Promise.resolve([]),
+    order.driverId !== null
+      ? db
+          .select({ name: users.name, phone: users.phone })
+          .from(users)
+          .where(eq(users.id, order.driverId))
+          .then((rows) => rows[0] ?? null)
+      : Promise.resolve(null),
+  ]);
 
-  const pendingDecisions =
-    stopIds.length > 0
-      ? await db
-          .select()
-          .from(orderItemSubstitutions)
-          .where(
-            and(
-              inArray(orderItemSubstitutions.orderStopId, stopIds),
-              eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
-            ),
-          )
-      : [];
+  const terminal = isTerminalTrackingStatus(order.status);
 
   return {
     order: {
       ...customerOrderView(order),
       canSelfCancel: isOrderSelfCancellable(order),
     },
-    /**
-     * The only questions a shortage asks, one per item, each with two answers. They never hold the
-     * order up, and they close themselves when the store hands the goods over.
-     */
-    pendingItemDecisions: pendingDecisions.map((row) => {
-      const item = items.find((i) => i.id === row.orderItemId);
-      return {
-        substitutionId: row.id,
-        orderStopId: row.orderStopId,
-        orderItemId: row.orderItemId,
-        itemName: item?.productNameSnapshot ?? "",
-        substituteName: row.substituteNameSnapshot,
-        substituteUnitPricePiasters: row.substituteUnitPricePiasters,
-        originalUnitPricePiasters: row.originalUnitPricePiasters,
-        expiresAt: row.expiresAt,
-        options: ["substitute", "refund"],
-      };
-    }),
+    driver: driverRow
+      ? {
+          name: driverRow.name,
+          phone: terminal ? null : (driverRow.phone ?? null),
+        }
+      : null,
     stops: stopRows.map((s) => ({
       ...customerStopView(s.stop),
       storeName: s.storeName,
@@ -502,19 +487,19 @@ export async function cancelCustomerOrderStop(customerId: number, orderId: numbe
       .from(orderStops)
       .where(and(eq(orderStops.id, stopId), eq(orderStops.parentOrderId, orderId)))
       .for("update");
-    if (!stop) throw notFound("Order stop not found");
+    if (!stop) throw notFound("جزء الطلب المطلوب غير موجود");
     // The stop's own cut-off answers first, so an order already on the road still says why.
     if ((GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(stop.status)) {
       throw conflict(
-        "The driver already has this store's goods, so this part cannot be cancelled",
+        "استلم المندوب الطلب من هذا المتجر بالفعل ولا يمكن إلغاء هذا الجزء",
         "GOODS_ALREADY_PICKED_UP",
       );
     }
     if (NON_CANCELLABLE_PARENT_STATUSES.has(order.status)) {
-      throw badRequest("Order cannot be changed in its current status", "CANNOT_CANCEL");
+      throw badRequest("لا يمكن تعديل أو إلغاء الطلب في حالته الحالية", "CANNOT_CANCEL");
     }
     if (isStopDropped(stop.status)) {
-      throw badRequest("This store is no longer part of the order", "STOP_ALREADY_DROPPED");
+      throw badRequest("هذا المتجر لم يعد ضمن الطلب", "STOP_ALREADY_DROPPED");
     }
 
     const now = new Date();
@@ -530,21 +515,6 @@ export async function cancelCustomerOrderStop(customerId: number, orderId: numbe
 
     await recordPreparedStoreCancellation(tx, { order, stop, now });
     await revokePendingStopPickupOtps(tx, [stop.id], { now });
-
-    // Any question still open on this store's items dies with the part it belonged to.
-    await tx
-      .update(orderItemSubstitutions)
-      .set({
-        status: SUBSTITUTION_DECISION_STATUSES.REFUNDED,
-        resolvedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(orderItemSubstitutions.orderStopId, stop.id),
-          eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
-        ),
-      );
 
     const sync = await syncParentOrderTotalsAndState(tx, orderId, {
       actorUserId: customerId,
@@ -579,6 +549,15 @@ export async function cancelCustomerOrderStop(customerId: number, orderId: numbe
       stopId,
     });
   }
+  if (result.newStatus === PARENT_ORDER_STATUSES.CANCELLED) {
+    await notifyCustomerOrderCancelled({
+      customerId: result.order.customerId,
+      parentOrderId: result.order.id,
+      orderNumber: result.order.orderNumber,
+      status: result.newStatus,
+      cancelReason: result.order.cancelReason,
+    });
+  }
 
   return {
     ...result.order,
@@ -601,7 +580,7 @@ export async function confirmCustomerReceipt(customerId: number, orderId: number
 
     if (order.status !== PARENT_ORDER_STATUSES.DELIVERED) {
       throw badRequest(
-        "Only a delivered order can be confirmed as received",
+        "يمكن تأكيد الاستلام للطلبات التي تم توصيلها فقط",
         "ORDER_NOT_DELIVERED",
       );
     }
@@ -626,13 +605,13 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
 
     if (order.selfCancelLockedAt !== null) {
       throw forbidden(
-        "Direct cancellation is locked after the first store pickup verification",
+        "لا يمكن إلغاء الطلب مباشرةً بعد استلام المندوب من أول متجر",
         "SELF_CANCEL_LOCKED",
       );
     }
 
     if (NON_CANCELLABLE_PARENT_STATUSES.has(order.status)) {
-      throw badRequest("Order cannot be cancelled in its current status", "CANNOT_CANCEL");
+      throw badRequest("لا يمكن إلغاء الطلب في حالته الحالية", "CANNOT_CANCEL");
     }
 
     const now = new Date();
@@ -658,20 +637,6 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
       }
 
       await revokePendingStopPickupOtps(tx, cancellableStopIds, { now });
-
-      await tx
-        .update(orderItemSubstitutions)
-        .set({
-          status: SUBSTITUTION_DECISION_STATUSES.REFUNDED,
-          resolvedAt: now,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(orderItemSubstitutions.parentOrderId, orderId),
-            eq(orderItemSubstitutions.status, SUBSTITUTION_DECISION_STATUSES.PENDING),
-          ),
-        );
     }
 
     const [cancelledOrder] = await tx
@@ -711,6 +676,13 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
       { title: "Otlob In", body: `تم إلغاء الطلب ${result.cancelledOrder.orderNumber} من العميل` },
     );
   }
+  await notifyCustomerOrderCancelled({
+    customerId: result.cancelledOrder.customerId,
+    parentOrderId: orderId,
+    orderNumber: result.cancelledOrder.orderNumber,
+    status: result.cancelledOrder.status,
+    cancelReason: result.cancelledOrder.cancelReason,
+  });
 
   return {
     ...result.cancelledOrder,

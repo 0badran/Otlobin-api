@@ -6,6 +6,12 @@ import { type UserRole } from "../config/constants.ts";
 const accessSecret = new TextEncoder().encode(env.JWT_ACCESS_SECRET);
 const refreshSecret = new TextEncoder().encode(env.JWT_REFRESH_SECRET);
 const otpCipherKey = crypto.createHash("sha256").update(env.JWT_ACCESS_SECRET).digest();
+const registrationSecret = crypto
+  .createHash("sha256")
+  .update(`customer-registration:${env.JWT_ACCESS_SECRET}`)
+  .digest();
+
+export const REGISTRATION_TOKEN_TTL_SECONDS = 15 * 60;
 
 export interface AccessTokenPayload {
   userId: number;
@@ -67,6 +73,28 @@ export async function verifyRefreshToken(
     throw new Error("Invalid refresh token payload");
   }
   return { userId, tokenVersion };
+}
+
+export async function signRegistrationToken(email: string): Promise<string> {
+  return new SignJWT({
+    email,
+    purpose: "customer_register",
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(`${REGISTRATION_TOKEN_TTL_SECONDS}s`)
+    .sign(registrationSecret);
+}
+
+export async function verifyRegistrationToken(token: string): Promise<{ email: string }> {
+  const { payload } = await jwtVerify(token, registrationSecret, {
+    algorithms: ["HS256"],
+  });
+  const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
+  if (payload.purpose !== "customer_register" || !email) {
+    throw new Error("Invalid registration token payload");
+  }
+  return { email };
 }
 
 export function hashRefreshToken(token: string): string {

@@ -14,25 +14,15 @@ export const checkoutBody = z.object({
    */
   substitutionPreference: z
     .enum([
-      SUBSTITUTION_PREFERENCES.SUBSTITUTE,
       SUBSTITUTION_PREFERENCES.REFUND,
-      SUBSTITUTION_PREFERENCES.ASK,
+      SUBSTITUTION_PREFERENCES.SUBSTITUTE,
     ])
-    .default(SUBSTITUTION_PREFERENCES.ASK),
+    .default(SUBSTITUTION_PREFERENCES.REFUND),
   /**
    * The app's key for this checkout attempt. Send the same key on a retry and the order that was
    * already placed comes back instead of a second one. Omitting it keeps the old behaviour.
    */
   idempotencyKey: z.string().trim().min(8).max(100).optional(),
-});
-
-export const substitutionDecisionParams = z.object({
-  id: z.coerce.number().int().positive(),
-  substitutionId: z.coerce.number().int().positive(),
-});
-
-export const substitutionDecisionBody = z.object({
-  action: z.enum(["substitute", "refund"]),
 });
 
 export const orderIdParam = idParamSchema();
@@ -48,7 +38,6 @@ export const listOrdersQuery = z.object({
   status: z
     .enum([
       CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES,
-      CUSTOMER_DISPLAY_STATUSES.ACTION_REQUIRED,
       CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER,
       CUSTOMER_DISPLAY_STATUSES.OUT_FOR_DELIVERY,
       CUSTOMER_DISPLAY_STATUSES.DELIVERED,

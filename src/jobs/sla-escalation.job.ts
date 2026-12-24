@@ -8,9 +8,7 @@ import {
   announceStopRejection,
   emitAndPushToStore,
   logger,
-  notifyCustomerItemDecisionResolved,
 } from "../services/notification.service.ts";
-import { expirePendingItemDecisions } from "../services/substitution.service.ts";
 import { processDriverPickupNudges } from "./driver-pickup-nudge.job.ts";
 
 /**
@@ -210,31 +208,14 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
     }
   }
 
-  // 3. Item decisions whose ten minutes ran out: refund the line and let the order continue.
-  const expiredItems = await expirePendingItemDecisions(now);
-  for (const item of expiredItems) {
-    if (item.customerId === 0) {
-      continue;
-    }
-    await notifyCustomerItemDecisionResolved({
-      customerId: item.customerId,
-      parentOrderId: item.parentOrderId,
-      orderNumber: item.orderNumber,
-      itemName: item.itemName,
-      outcome: "refunded",
-      chargedUnitPricePiasters: 0,
-      quantity: 1,
-    });
-  }
-
-  // 4. Driver assigned but nothing collected: the company is nudged, and only the company.
+  // 3. Driver assigned but nothing collected: the company is nudged, and only the company.
   const driverPickupNudges = await processDriverPickupNudges(now);
 
   return {
     reminders1m,
     deadlineWarnings: reminders3m,
     rejectedStops,
-    expiredItemDecisions: expiredItems.length,
+    expiredItemDecisions: 0,
     driverPickupNudges,
   };
 }
