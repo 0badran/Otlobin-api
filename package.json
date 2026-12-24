@@ -1,6 +1,7 @@
 {
   "name": "otlob-in-api",
   "version": "1.0.0",
+  "packageManager": "pnpm@12.30.1",
   "description": "API for Otlob In multi-stop grocery & local delivery platform",
   "license": "ISC",
   "author": "0badran",
@@ -45,14 +46,5 @@
     "@types/swagger-ui-express": "^4.1.8",
     "drizzle-kit": "^0.31.11",
     "typescript": "^7.1.2"
-  },
-  "allowScripts": {
-    "esbuild@0.18.20": true,
-    "esbuild@0.25.12": true,
-    "esbuild@0.28.2": true,
-    "@scarf/scarf": false,
-    "@firebase/util": false,
-    "protobufjs": false,
-    "fsevents": false
   }
 }

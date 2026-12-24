@@ -14,6 +14,7 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 ## Prerequisites
 
 - **Node.js:** `26.15.1` (matches `.nvmrc`)
+- **pnpm:** `12.30.1` (matches `packageManager` in `package.json`)
 - **PostgreSQL:** running instance accessible via `DATABASE_URL`
 
 ## Getting Started
@@ -21,7 +22,7 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 1. **Install dependencies:**
 
    ```bash
-   npm install
+   pnpm install
    ```
 
 2. **Configure environment variables:**
@@ -35,13 +36,13 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 3. **Run database migrations:**
 
    ```bash
-   npm run db:migrate
+   pnpm db:migrate
    ```
 
 4. **Seed initial data (optional):**
 
    ```bash
-   npm run db:seed
+   pnpm db:seed
    ```
 
    Seeds initial platform settings, Nabroh & village delivery zones, starter categories, starter master catalog items, and initial admin/shipping company accounts.
@@ -49,7 +50,7 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 5. **Start the development server:**
 
    ```bash
-   npm run dev
+   pnpm dev
    ```
 
    The server listens on `PORT` (default `4000`).
@@ -58,12 +59,12 @@ Backend API for **Otlob In**, a multi-stop grocery and local delivery platform f
 
 | Script | Command | Description |
 | --- | --- | --- |
-| `npm run dev` | `node --watch --env-file=.env src/server.ts` | Start server in watch mode |
-| `npm start` | `node --env-file=.env src/server.ts` | Start server |
-| `npm run typecheck` | `tsc --noEmit` | Run TypeScript type checking |
-| `npm run db:generate` | `drizzle-kit generate` | Generate Drizzle SQL migrations from `src/db/schema/index.ts` |
-| `npm run db:migrate` | `drizzle-kit migrate` | Apply migrations from `./drizzle` |
-| `npm run db:seed` | `node --env-file=.env src/db/seed.ts` | Seed starter database records |
+| `pnpm dev` | `node --watch --env-file=.env src/server.ts` | Start server in watch mode |
+| `pnpm start` | `node --env-file=.env src/server.ts` | Start server |
+| `pnpm typecheck` | `tsc --noEmit` | Run TypeScript type checking |
+| `pnpm db:generate` | `drizzle-kit generate` | Generate Drizzle SQL migrations from `src/db/schema/index.ts` |
+| `pnpm db:migrate` | `drizzle-kit migrate` | Apply migrations from `./drizzle` |
+| `pnpm db:seed` | `node --env-file=.env src/db/seed.ts` | Seed starter database records |
 
 ## Environment Variables
 
@@ -92,7 +93,7 @@ Defined and validated in `src/config/env.ts` (see `.env.example`):
   - `/api/v1/auth` — Customer OTP auth, staff login, token refresh/logout, FCM device tokens
   - `/api/v1/customer` — Delivery areas, customer addresses, categories, stores, and product search
   - `/api/v1/cart` — Multi-stop cart management (up to 4 stores)
-  - `/api/v1/orders` — COD checkout, order tracking, store stop replacement/continue, cancellation, ratings, and issues
+  - `/api/v1/orders` — COD checkout, order history/tracking, cancellation, reorder, ratings, and issues
   - `/api/v1/store` — Store profile, working hours, staff, sub-categories, barcode/master catalog lookup, products/variants, and stop fulfillment
   - `/api/v1/driver` — Availability, GPS location updates, available/active orders, arrival geofencing, delivery & COD failure handling
   - `/api/v1/admin` — Platform settings, categories, delivery zones/areas, master catalog, stores, drivers, shipping companies, commission claims, issues, and customer moderation
