@@ -3,7 +3,12 @@ import { getMessaging, type Messaging } from "firebase-admin/messaging";
 import { and, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 import { env } from "../config/env.ts";
-import { BRAND_NAME, PARENT_ORDER_STATUSES, USER_ROLES } from "../config/constants.ts";
+import {
+  BRAND_NAME,
+  DELIVERY_FAILURE_REASONS,
+  PARENT_ORDER_STATUSES,
+  USER_ROLES,
+} from "../config/constants.ts";
 import { db } from "../db/index.ts";
 import {
   deviceTokens,
@@ -394,44 +399,7 @@ export async function notifyOrderAvailableForDispatch(order: {
   });
 }
 
-export async function notifyCustomerItemDecisionRequired(input: {
-  customerId: number;
-  parentOrderId: number;
-  orderNumber: string;
-  stopId: number;
-  substitutionId: number;
-  itemName: string;
-  storeName: string;
-  substituteName: string;
-  substituteUnitPricePiasters: number;
-  originalUnitPricePiasters: number;
-  expiresAt: Date;
-}): Promise<void> {
-  await emitAndPushToUser(
-    input.customerId,
-    "order:item_decision_required",
-    {
-      parentOrderId: input.parentOrderId,
-      orderNumber: input.orderNumber,
-      stopId: input.stopId,
-      substitutionId: input.substitutionId,
-      itemName: input.itemName,
-      storeName: input.storeName,
-      substituteName: input.substituteName,
-      substituteUnitPricePiasters: input.substituteUnitPricePiasters,
-      originalUnitPricePiasters: input.originalUnitPricePiasters,
-      options: ["substitute", "refund"],
-      expiresAt: input.expiresAt,
-    },
-    {
-      title: "Otlob In - صنف غير متوفر",
-      body: `الصنف ${input.itemName} غير متوفر في ${input.storeName}. البديل ${input.substituteName} بـ ${input.substituteUnitPricePiasters / 100} ج.م، أو استرداد القيمة خلال 10 دقائق.`,
-      highPrioritySound: true,
-    },
-  );
-}
-
-/** The answer to one item, or its window closing: the customer is told what it cost him. */
+/** Tells the customer the automatic outcome for one item the store could not supply. */
 export async function notifyCustomerItemDecisionResolved(input: {
   customerId: number;
   parentOrderId: number;
@@ -518,6 +486,12 @@ const CANCEL_REASON_LABELS_AR: Record<string, string> = {
   "Store rejected the order": "تعذر قبول الطلب من المتجر",
   "Emergency store cancellation": "إلغاء طارئ من المتجر",
   "Every item was unavailable after acceptance": "عدم توفر جميع الأصناف في المتجر",
+  "Store could not supply half of the stop or more": "تعذر على المتجر توفير نصف أصناف الطلب أو أكثر",
+  [DELIVERY_FAILURE_REASONS.CUSTOMER_REFUSED]: "رفض العميل استلام الطلب",
+  [DELIVERY_FAILURE_REASONS.CUSTOMER_NO_ANSWER]: "تعذر الوصول إلى العميل",
+  [DELIVERY_FAILURE_REASONS.DRIVER_ISSUE]: "مشكلة أثناء التوصيل",
+  [DELIVERY_FAILURE_REASONS.STORE_ISSUE]: "مشكلة في الطلب من المتجر",
+  [DELIVERY_FAILURE_REASONS.OTHER]: "سبب آخر",
 };
 
 /**

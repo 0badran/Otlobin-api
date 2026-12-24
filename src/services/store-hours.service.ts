@@ -55,24 +55,34 @@ export function getCairoClock(now: Date = new Date()): { dayOfWeek: number; minu
   return { dayOfWeek, minutes };
 }
 
+export interface StoreHoursSummary {
+  isOpen: boolean;
+  /** "HH:MM" in Africa/Cairo when the current open shift closes, or null if closed / unscheduled / manually forced. */
+  closesAt: string | null;
+  /** "HH:MM" in Africa/Cairo when the store next opens (only when closed and scheduled within the next 7 days). */
+  opensAt: string | null;
+  /** 0 = today, 1 = tomorrow, 2..6 = later this week; null when open or unscheduled. */
+  opensInDays: number | null;
+}
+
 /**
- * Determines whether a store is currently open considering manualOverride,
- * daily schedules in Africa/Cairo timezone, and cross-midnight shifts.
+ * Computes whether a store is currently open plus its current closing time or next opening time
+ * in Africa/Cairo timezone, handling manual overrides and cross-midnight shifts.
  */
-export function isStoreCurrentlyOpen(
+export function getStoreHoursSummary(
   manualOverride: ManualStoreOverride,
   schedule: WorkingHourSlot[],
   now: Date = new Date(),
-): boolean {
+): StoreHoursSummary {
   if (manualOverride === MANUAL_STORE_OVERRIDES.FORCE_CLOSED) {
-    return false;
+    return { isOpen: false, closesAt: null, opensAt: null, opensInDays: null };
   }
   if (manualOverride === MANUAL_STORE_OVERRIDES.FORCE_OPEN) {
-    return true;
+    return { isOpen: true, closesAt: null, opensAt: null, opensInDays: null };
   }
   if (schedule.length === 0) {
     // If no working-hour schedule is configured yet, treat auto store as open.
-    return true;
+    return { isOpen: true, closesAt: null, opensAt: null, opensInDays: null };
   }
 
   const { dayOfWeek, minutes } = getCairoClock(now);
@@ -84,13 +94,11 @@ export function isStoreCurrentlyOpen(
     const closeMin = parseMinutes(todaySlot.closeTime);
     if (closeMin >= openMin) {
       if (minutes >= openMin && minutes < closeMin) {
-        return true;
+        return { isOpen: true, closesAt: todaySlot.closeTime, opensAt: null, opensInDays: null };
       }
-    } else {
+    } else if (minutes >= openMin) {
       // Cross-midnight shift starting today (e.g., 09:00 -> 02:00 next day)
-      if (minutes >= openMin) {
-        return true;
-      }
+      return { isOpen: true, closesAt: todaySlot.closeTime, opensAt: null, opensInDays: null };
     }
   }
 
@@ -99,22 +107,51 @@ export function isStoreCurrentlyOpen(
     const openMin = parseMinutes(yesterdaySlot.openTime);
     const closeMin = parseMinutes(yesterdaySlot.closeTime);
     if (closeMin < openMin && minutes < closeMin) {
-      return true;
+      return { isOpen: true, closesAt: yesterdaySlot.closeTime, opensAt: null, opensInDays: null };
     }
   }
 
-  return false;
+  // Store is currently closed: find the next scheduled opening slot starting from later today.
+  if (todaySlot && !todaySlot.isClosedDay) {
+    const openMin = parseMinutes(todaySlot.openTime);
+    const closeMin = parseMinutes(todaySlot.closeTime);
+    if (openMin !== closeMin && openMin > minutes) {
+      return { isOpen: false, closesAt: null, opensAt: todaySlot.openTime, opensInDays: 0 };
+    }
+  }
+
+  for (let offset = 1; offset <= 6; offset++) {
+    const targetDay = (dayOfWeek + offset) % 7;
+    const slot = schedule.find((s) => s.dayOfWeek === targetDay);
+    if (slot && !slot.isClosedDay && slot.openTime !== slot.closeTime) {
+      return { isOpen: false, closesAt: null, opensAt: slot.openTime, opensInDays: offset };
+    }
+  }
+
+  return { isOpen: false, closesAt: null, opensAt: null, opensInDays: null };
 }
 
 /**
- * Batch-fetches store working hours and computes current open status per store ID.
+ * Determines whether a store is currently open considering manualOverride,
+ * daily schedules in Africa/Cairo timezone, and cross-midnight shifts.
  */
-export async function computeStoreOpenMap(
+export function isStoreCurrentlyOpen(
+  manualOverride: ManualStoreOverride,
+  schedule: WorkingHourSlot[],
+  now: Date = new Date(),
+): boolean {
+  return getStoreHoursSummary(manualOverride, schedule, now).isOpen;
+}
+
+/**
+ * Batch-fetches store working hours and computes open state + closing/opening times per store ID.
+ */
+export async function computeStoreHoursSummaryMap(
   executor: DbOrTx,
   storeRows: Array<{ id: number; manualOverride: string; isApproved?: boolean }>,
   now: Date = new Date(),
-): Promise<Map<number, boolean>> {
-  const result = new Map<number, boolean>();
+): Promise<Map<number, StoreHoursSummary>> {
+  const result = new Map<number, StoreHoursSummary>();
   if (storeRows.length === 0) {
     return result;
   }
@@ -133,12 +170,30 @@ export async function computeStoreOpenMap(
   }
 
   for (const s of storeRows) {
-    const approved = s.isApproved ?? true;
+    if (s.isApproved === false) {
+      result.set(s.id, { isOpen: false, closesAt: null, opensAt: null, opensInDays: null });
+      continue;
+    }
     result.set(
       s.id,
-      approved &&
-        isStoreCurrentlyOpen(s.manualOverride as ManualStoreOverride, hoursMap.get(s.id) ?? [], now),
+      getStoreHoursSummary(s.manualOverride as ManualStoreOverride, hoursMap.get(s.id) ?? [], now),
     );
+  }
+  return result;
+}
+
+/**
+ * Batch-fetches store working hours and computes current open status per store ID.
+ */
+export async function computeStoreOpenMap(
+  executor: DbOrTx,
+  storeRows: Array<{ id: number; manualOverride: string; isApproved?: boolean }>,
+  now: Date = new Date(),
+): Promise<Map<number, boolean>> {
+  const summaryMap = await computeStoreHoursSummaryMap(executor, storeRows, now);
+  const result = new Map<number, boolean>();
+  for (const [id, summary] of summaryMap) {
+    result.set(id, summary.isOpen);
   }
   return result;
 }

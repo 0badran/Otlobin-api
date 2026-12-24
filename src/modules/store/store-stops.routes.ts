@@ -256,7 +256,7 @@ storeStopsRouter.post(
             replacementAttempts: settings.storeReplacementAttempts,
             fallbackCommissionBps: settings.fallbackCommissionBps,
             storeSlaMinutes: settings.storeSlaMinutes,
-            reason: "Store could not supply half of the stop or more",
+            reason: "تعذر على المتجر توفير نصف أصناف الطلب أو أكثر",
             reasonCode: STOP_CANCEL_REASONS.STORE_REJECTED,
             now,
             actorUserId: req.user!.id,
@@ -275,6 +275,13 @@ storeStopsRouter.post(
         .update(orderStops)
         .set({ status: STOP_STATUSES.ACCEPTED, respondedAt: now, updatedAt: now })
         .where(eq(orderStops.id, stopId));
+
+      if (order.selfCancelLockedAt === null) {
+        await tx
+          .update(parentOrders)
+          .set({ selfCancelLockedAt: now, updatedAt: now })
+          .where(eq(parentOrders.id, stop.parentOrderId));
+      }
 
       await tx.insert(orderStatusHistory).values({
         parentOrderId: stop.parentOrderId,
@@ -386,7 +393,7 @@ storeStopsRouter.post(
           .set({
             status: STOP_STATUSES.REJECTED,
             customerResolutionPending: false,
-            cancelReason: "Every item was unavailable after acceptance",
+            cancelReason: "عدم توفر جميع الأصناف في المتجر",
             cancelReasonCode: STOP_CANCEL_REASONS.STORE_SHORT,
             updatedAt: now,
           })
@@ -400,7 +407,7 @@ storeStopsRouter.post(
         note: dropped
           ? `Store ${storeName} came up short on every item`
           : `Store ${storeName} reported a shortage`,
-        cancelReason: "Every item was unavailable after acceptance",
+        cancelReason: "عدم توفر جميع الأصناف في المتجر",
         now,
       });
 
@@ -488,7 +495,7 @@ storeStopsRouter.post(
         replacementAttempts: settings.storeReplacementAttempts,
         fallbackCommissionBps: settings.fallbackCommissionBps,
         storeSlaMinutes: settings.storeSlaMinutes,
-        reason: reason ?? "Store rejected the order",
+        reason: reason ?? "تعذر قبول الطلب من المتجر",
         reasonCode: STOP_CANCEL_REASONS.STORE_REJECTED,
         now: new Date(),
         actorUserId: req.user!.id,
@@ -531,7 +538,7 @@ storeStopsRouter.post(
           subtotalPiasters: 0,
           commissionPiasters: 0,
           driverPayStorePiasters: 0,
-          cancelReason: reason ?? "Emergency store cancellation",
+          cancelReason: reason ?? "إلغاء طارئ من المتجر",
           updatedAt: new Date(),
         })
         .where(eq(orderStops.id, stopId));
@@ -540,7 +547,7 @@ storeStopsRouter.post(
         actorUserId: req.user!.id,
         actorRole: req.user!.role,
         note: reason ?? "Emergency cancel",
-        cancelReason: reason ?? "Emergency store cancellation",
+        cancelReason: reason ?? "إلغاء طارئ من المتجر",
       });
     });
 

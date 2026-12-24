@@ -1,11 +1,12 @@
 import { asc, eq } from "drizzle-orm";
-import { PARENT_ORDER_STATUSES, type CustomerDisplayStatus } from "../../config/constants.ts";
+import { PARENT_ORDER_STATUSES, type CustomerTimelineStatus } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import { driverProfiles, orderStatusHistory, orderStops, stores, users } from "../../db/schema/index.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import {
   getCustomerDisplayStatus,
   getCustomerOrderOrThrow,
+  getCustomerTimelineStatus,
   isStopDropped,
 } from "../../services/order-lifecycle.service.ts";
 import {
@@ -34,7 +35,7 @@ export function isTerminalTrackingStatus(status: string): boolean {
 }
 
 export interface TrackingTimelineEntry {
-  displayStatus: CustomerDisplayStatus;
+  displayStatus: CustomerTimelineStatus;
   at: Date;
 }
 
@@ -86,14 +87,12 @@ export async function getCustomerOrderTracking(customerId: number, orderId: numb
     if (row.fromStatus !== null && !PARENT_STATUS_SET.has(row.fromStatus)) {
       continue;
     }
-    // The wait for the stores to answer is not shown: the timeline starts at the next status.
-    if (row.toStatus === PARENT_ORDER_STATUSES.AWAITING_STORES) {
+    // The customer's timeline speaks the customer's timeline statuses only: awaiting_stores is
+    // omitted (returns null), and several delivery-side states collapse into one step.
+    const displayStatus = getCustomerTimelineStatus(row.toStatus);
+    if (displayStatus === null) {
       continue;
     }
-    // The customer's timeline speaks the customer's statuses only: several delivery-side states
-    // (ready for a driver, a driver assigned, picking up) are one status to him, so a change that
-    // does not change his status is not a new entry.
-    const displayStatus = getCustomerDisplayStatus(row.toStatus);
     const last = timeline[timeline.length - 1];
     if (last && last.displayStatus === displayStatus) {
       continue;

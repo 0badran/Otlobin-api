@@ -34,7 +34,6 @@ export async function seedDatabase(): Promise<void> {
       maxStoresPerOrder: 4,
       fallbackCommissionBps: 1000,
       storeSlaMinutes: 5,
-      substitutionDecisionMinutes: 10,
       storeReplacementAttempts: 2,
       geofenceSoftMeters: 200,
       geofenceHardMeters: 3000,

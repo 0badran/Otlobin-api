@@ -158,11 +158,10 @@ export function buildOpenApiSpec() {
 
   // Orders
   addEndpoint("post", "/api/v1/orders/checkout", "Orders", "Place COD multi-stop order and notify stores", true, checkoutBody);
-  addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders, newest first, paged by cursor, optionally filtered by the status the customer sees", true);
-  addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get order details & focused 3-option prompt", true);
+  addEndpoint("get", "/api/v1/orders", "Orders", "List customer orders, newest first, paged by cursor, optionally filtered by active, completed, or cancelled", true);
+  addEndpoint("get", "/api/v1/orders/{id}", "Orders", "Get customer order details with stops and items", true);
   addEndpoint("get", "/api/v1/orders/{id}/tracking", "Orders", "Track an order: display status, timeline, live road distance & ETA range (stores range while preparing, driver-to-customer after assignment), and driver phone for direct call only (hidden once ended)", true);
-  addEndpoint("post", "/api/v1/orders/{id}/stops/{stopId}/cancel", "Orders", "Cancel one store's part of the order before it hands the goods to the driver", true);
-  addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel order (allowed until first pickup OTP verification)", true);
+  addEndpoint("post", "/api/v1/orders/{id}/cancel", "Orders", "Cancel whole order (allowed only while awaiting store confirmation, before any store accepts)", true);
   addEndpoint("post", "/api/v1/orders/{id}/confirm-receipt", "Orders", "Customer confirms the delivered order reached him", true);
   addEndpoint("post", "/api/v1/orders/{id}/reorder", "Orders", "Put a past order's items back in the cart, reporting what was added and what was skipped and why", true);
   addEndpoint("post", "/api/v1/orders/{id}/rate", "Orders", "Rate store(s) and driver after delivery", true, rateOrderBody);

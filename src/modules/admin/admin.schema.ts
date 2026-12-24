@@ -33,7 +33,6 @@ export const settingsPatchBody = z.object({
   maxStoresPerOrder: z.number().int().min(1).max(10).optional(),
   fallbackCommissionBps: z.number().int().min(0).max(5000).optional(),
   storeSlaMinutes: z.number().int().min(1).max(30).optional(),
-  substitutionDecisionMinutes: z.number().int().min(1).max(60).optional(),
   storeReplacementAttempts: z.number().int().min(0).max(5).optional(),
   driverPickupNudgeMinutes: z.number().int().min(1).max(180).optional(),
   geofenceSoftMeters: z.number().int().min(20).max(2000).optional(),

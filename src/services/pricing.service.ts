@@ -1,6 +1,5 @@
 import {
   DISCOUNT_TYPES,
-  type AutoResolutionMode,
   type DiscountType,
 } from "../config/constants.ts";
 import { badRequest } from "../utils/errors.ts";

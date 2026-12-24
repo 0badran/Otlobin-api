@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  CUSTOMER_DISPLAY_STATUSES,
+  CUSTOMER_ORDER_FILTERS,
   ORDER_ISSUE_TYPES,
   SUBSTITUTION_PREFERENCES,
 } from "../../config/constants.ts";
@@ -32,25 +32,15 @@ export const listOrdersQuery = z.object({
   cursor: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(30),
   /**
-   * The status the customer sees, not the internal one: asking for preparing_order must return the
-   * orders that are ready for a driver, assigned, or being picked up.
+   * Customer order history filter tab: active, completed, or cancelled (omit for all orders).
    */
   status: z
     .enum([
-      CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES,
-      CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER,
-      CUSTOMER_DISPLAY_STATUSES.OUT_FOR_DELIVERY,
-      CUSTOMER_DISPLAY_STATUSES.DELIVERED,
-      CUSTOMER_DISPLAY_STATUSES.RETURNING,
-      CUSTOMER_DISPLAY_STATUSES.RETURNED,
-      CUSTOMER_DISPLAY_STATUSES.CANCELLED,
+      CUSTOMER_ORDER_FILTERS.ACTIVE,
+      CUSTOMER_ORDER_FILTERS.COMPLETED,
+      CUSTOMER_ORDER_FILTERS.CANCELLED,
     ])
     .optional(),
-});
-
-export const orderStopParams = z.object({
-  id: z.coerce.number().int().positive(),
-  stopId: z.coerce.number().int().positive(),
 });
 
 export const rateOrderBody = z.object({

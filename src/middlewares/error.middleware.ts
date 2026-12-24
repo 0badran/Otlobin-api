@@ -47,7 +47,7 @@ export function errorHandler(
     res.status(400).json({
       error: {
         code: "UPLOAD_ERROR",
-        message: err.code === "LIMIT_FILE_SIZE" ? "حجم الصورة يتجاوز الحد المسموح به (5 ميجابايت)" : err.message,
+        message: err.code === "LIMIT_FILE_SIZE" ? "حجم الصورة يتجاوز الحد المسموح به (5 ميجابايت)" : "فشل رفع الملف، يرجى التحقق من الملف المرفق",
       },
     });
     return;
@@ -58,7 +58,7 @@ export function errorHandler(
     res.status(409).json({
       error: {
         code: "SETTLEMENT_PERIOD_OVERLAP",
-        message: "Settlement period overlaps an existing settlement",
+        message: "فترة التسوية تتداخل مع تسوية أخرى قائمة",
       },
     });
     return;

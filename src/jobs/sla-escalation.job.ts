@@ -78,20 +78,17 @@ async function claimThreeMinuteWarnings(cutoff: Date, now: Date) {
 }
 
 /**
- * PostgreSQL-backed SLA poller using FOR UPDATE SKIP LOCKED. Three things it owns:
+ * PostgreSQL-backed SLA poller using FOR UPDATE SKIP LOCKED. Two things it owns:
  *
  * 1. The one-minute nudge to a store that has not opened the stop yet.
  * 2. The warning before the deadline, and the deadline itself: a stop that gets no answer in time
  *    counts as rejected, exactly like a refusal, so it goes through the same replacement search and
  *    the customer is told rather than asked.
- * 3. The ten-minute window on one item a store could not supply: no answer means the item refunds
- *    itself and the order carries on.
  */
 export async function processPendingSlaEscalations(now: Date = new Date()): Promise<{
   reminders1m: number;
   deadlineWarnings: number;
   rejectedStops: number;
-  expiredItemDecisions: number;
   driverPickupNudges: number;
 }> {
   let reminders1m = 0;
@@ -195,7 +192,7 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
         replacementAttempts: settings.storeReplacementAttempts,
         fallbackCommissionBps: settings.fallbackCommissionBps,
         storeSlaMinutes: settings.storeSlaMinutes,
-        reason: `No answer within ${settings.storeSlaMinutes} minutes`,
+        reason: "انتهت مهلة رد المتجر دون تأكيد",
         reasonCode: STOP_CANCEL_REASONS.STORE_REJECTED,
         now,
         actorRole: "system",
@@ -215,7 +212,6 @@ export async function processPendingSlaEscalations(now: Date = new Date()): Prom
     reminders1m,
     deadlineWarnings: reminders3m,
     rejectedStops,
-    expiredItemDecisions: 0,
     driverPickupNudges,
   };
 }

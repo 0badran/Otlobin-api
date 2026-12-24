@@ -83,15 +83,27 @@ export const PARENT_ORDER_STATUSES = {
 export type ParentOrderStatus = (typeof PARENT_ORDER_STATUSES)[keyof typeof PARENT_ORDER_STATUSES];
 
 export const CUSTOMER_DISPLAY_STATUSES = {
-  AWAITING_STORES: "awaiting_stores",
   PREPARING_ORDER: "preparing_order",
   OUT_FOR_DELIVERY: "out_for_delivery",
   DELIVERED: "delivered",
-  RETURNING: "returning",
-  RETURNED: "returned",
   CANCELLED: "cancelled",
 } as const;
 export type CustomerDisplayStatus = (typeof CUSTOMER_DISPLAY_STATUSES)[keyof typeof CUSTOMER_DISPLAY_STATUSES];
+
+export const CUSTOMER_ORDER_FILTERS = {
+  ACTIVE: "active",
+  COMPLETED: "completed",
+  CANCELLED: "cancelled",
+} as const;
+export type CustomerOrderFilter = (typeof CUSTOMER_ORDER_FILTERS)[keyof typeof CUSTOMER_ORDER_FILTERS];
+
+export const CUSTOMER_TIMELINE_STATUSES = {
+  PREPARING_ORDER: "preparing_order",
+  OUT_FOR_DELIVERY: "out_for_delivery",
+  DELIVERED: "delivered",
+  CANCELLED: "cancelled",
+} as const;
+export type CustomerTimelineStatus = (typeof CUSTOMER_TIMELINE_STATUSES)[keyof typeof CUSTOMER_TIMELINE_STATUSES];
 
 export const STOP_STATUSES = {
   AWAITING_STORE: "awaiting_store",
@@ -107,16 +119,10 @@ export const STOP_STATUSES = {
 } as const;
 export type StopStatus = (typeof STOP_STATUSES)[keyof typeof STOP_STATUSES];
 
-export const AUTO_RESOLUTION_MODES = {
-  AUTO_PROCEED: "auto_proceed",
-  AUTO_CANCEL: "auto_cancel",
-} as const;
-export type AutoResolutionMode = (typeof AUTO_RESOLUTION_MODES)[keyof typeof AUTO_RESOLUTION_MODES];
-
 /**
  * The answer the customer gives once at checkout about an item a store cannot supply: find a similar
- * item instead, take the item off and refund it, or ask him at the time. The answer is stored on the
- * order so the platform never has to ask the same question again.
+ * item instead, or take the item off and refund it. The answer is stored on the order so the
+ * platform never has to ask the same question again.
  */
 export const SUBSTITUTION_PREFERENCES = {
   REFUND: "refund",

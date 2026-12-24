@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, ilike, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, ne, or } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
+import { DISCOUNT_TYPES, type ManualStoreOverride } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import {
   banners,
@@ -21,7 +22,11 @@ import {
   getRoadDistancesFromOrigin,
   getRoadRoute,
 } from "../../services/routing.service.ts";
-import { computeStoreOpenMap } from "../../services/store-hours.service.ts";
+import {
+  computeStoreHoursSummaryMap,
+  computeStoreOpenMap,
+  getStoreHoursSummary,
+} from "../../services/store-hours.service.ts";
 import { notFound } from "../../utils/errors.ts";
 import {
   customerIdParam,
@@ -62,6 +67,77 @@ async function listActiveCategories() {
     .orderBy(asc(storeCategories.sortOrder), asc(storeCategories.id));
 }
 
+interface StoreOffersSummary {
+  hasOffers: boolean;
+  maxDiscountPercent: number | null;
+}
+
+const NO_OFFERS_SUMMARY: StoreOffersSummary = {
+  hasOffers: false,
+  maxDiscountPercent: null,
+};
+
+const NEW_STORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isStoreNew(createdAt: Date, now: Date): boolean {
+  return now.getTime() - createdAt.getTime() <= NEW_STORE_WINDOW_MS;
+}
+
+async function computeStoreOffersMap(
+  storeIds: number[],
+  now: Date = new Date(),
+): Promise<Map<number, StoreOffersSummary>> {
+  const result = new Map<number, StoreOffersSummary>();
+  if (storeIds.length === 0) {
+    return result;
+  }
+
+  const rows = await db
+    .select({
+      storeId: products.storeId,
+      pricePiasters: productVariants.pricePiasters,
+      discountType: productVariants.discountType,
+      discountValue: productVariants.discountValue,
+      discountEndsAt: productVariants.discountEndsAt,
+    })
+    .from(productVariants)
+    .innerJoin(products, eq(productVariants.productId, products.id))
+    .where(
+      and(
+        inArray(products.storeId, [...new Set(storeIds)]),
+        eq(products.isArchived, false),
+        eq(products.isAvailable, true),
+        eq(productVariants.isArchived, false),
+        eq(productVariants.isAvailable, true),
+        ne(productVariants.discountType, DISCOUNT_TYPES.NONE),
+        gt(productVariants.discountValue, 0),
+        or(isNull(productVariants.discountEndsAt), gt(productVariants.discountEndsAt, now)),
+      ),
+    );
+
+  for (const row of rows) {
+    const netPrice = getVariantNetPrice(row, now);
+    if (netPrice >= row.pricePiasters || row.pricePiasters <= 0) {
+      continue;
+    }
+
+    const percent =
+      row.discountType === DISCOUNT_TYPES.PERCENTAGE
+        ? Math.min(100, Math.max(0, row.discountValue))
+        : Math.round(((row.pricePiasters - netPrice) * 100) / row.pricePiasters);
+
+    const prev = result.get(row.storeId);
+    const nextMax =
+      percent > 0 ? Math.max(prev?.maxDiscountPercent ?? 0, percent) : (prev?.maxDiscountPercent ?? null);
+    result.set(row.storeId, {
+      hasOffers: true,
+      maxDiscountPercent: nextMax,
+    });
+  }
+
+  return result;
+}
+
 async function listCustomerStores(options: {
   categoryId?: number;
   search?: string;
@@ -71,6 +147,7 @@ async function listCustomerStores(options: {
   limit?: number;
   maxStoreDistanceKm: number | null;
 }) {
+  const now = new Date();
   const conditions = [eq(stores.isApproved, true), eq(storeCategories.isActive, true)];
   if (options.categoryId) conditions.push(eq(stores.categoryId, options.categoryId));
   if (options.search) conditions.push(ilike(stores.name, `%${options.search}%`));
@@ -82,17 +159,29 @@ async function listCustomerStores(options: {
     .where(and(...conditions))
     .orderBy(desc(stores.ratingAvg), desc(stores.ratingCount));
 
-  const openMap = await computeStoreOpenMap(
+  const hoursMap = await computeStoreHoursSummaryMap(
     db,
     rows.map((r) => r.store),
+    now,
   );
 
   const hasCoords = options.lat !== undefined && options.lng !== undefined;
-  let candidates = rows.map((r) => ({
-    store: r.store,
-    category: r.category,
-    isOpen: openMap.get(r.store.id) ?? false,
-  }));
+  let candidates = rows.map((r) => {
+    const hours = hoursMap.get(r.store.id) ?? {
+      isOpen: false,
+      closesAt: null,
+      opensAt: null,
+      opensInDays: null,
+    };
+    return {
+      store: r.store,
+      category: r.category,
+      isOpen: hours.isOpen,
+      closesAt: hours.closesAt,
+      opensAt: hours.opensAt,
+      opensInDays: hours.opensInDays,
+    };
+  });
 
   if (options.openOnly) {
     candidates = candidates.filter((c) => c.isOpen);
@@ -107,6 +196,12 @@ async function listCustomerStores(options: {
     categoryId: number;
     categoryNameAr: string;
     isOpen: boolean;
+    closesAt: string | null;
+    opensAt: string | null;
+    opensInDays: number | null;
+    hasOffers: boolean;
+    maxDiscountPercent: number | null;
+    isNew: boolean;
     ratingAvg: number;
     ratingCount: number;
     distanceMeters: number | null;
@@ -137,6 +232,12 @@ async function listCustomerStores(options: {
       categoryId: c.category.id,
       categoryNameAr: c.category.nameAr,
       isOpen: c.isOpen,
+      closesAt: c.closesAt,
+      opensAt: c.opensAt,
+      opensInDays: c.opensInDays,
+      hasOffers: false,
+      maxDiscountPercent: null,
+      isNew: isStoreNew(c.store.createdAt, now),
       ratingAvg: c.store.ratingAvg,
       ratingCount: c.store.ratingCount,
       distanceMeters: roadDistances[idx]?.distanceMeters ?? null,
@@ -162,6 +263,12 @@ async function listCustomerStores(options: {
       categoryId: c.category.id,
       categoryNameAr: c.category.nameAr,
       isOpen: c.isOpen,
+      closesAt: c.closesAt,
+      opensAt: c.opensAt,
+      opensInDays: c.opensInDays,
+      hasOffers: false,
+      maxDiscountPercent: null,
+      isNew: isStoreNew(c.store.createdAt, now),
       ratingAvg: c.store.ratingAvg,
       ratingCount: c.store.ratingCount,
       distanceMeters: null,
@@ -170,6 +277,16 @@ async function listCustomerStores(options: {
 
   if (options.limit !== undefined) {
     result = result.slice(0, options.limit);
+  }
+
+  const offersMap = await computeStoreOffersMap(
+    result.map((s) => s.id),
+    now,
+  );
+  for (const s of result) {
+    const offers = offersMap.get(s.id) ?? NO_OFFERS_SUMMARY;
+    s.hasOffers = offers.hasOffers;
+    s.maxDiscountPercent = offers.maxDiscountPercent;
   }
 
   return result;
@@ -320,7 +437,17 @@ catalogRouter.get(
     if (!store) throw notFound("المتجر غير موجود");
 
     const now = new Date();
-    const openMap = await computeStoreOpenMap(db, [store], now);
+    const [hoursMap, offersMap] = await Promise.all([
+      computeStoreHoursSummaryMap(db, [store], now),
+      computeStoreOffersMap([storeId], now),
+    ]);
+    const hours = hoursMap.get(store.id) ?? {
+      isOpen: false,
+      closesAt: null,
+      opensAt: null,
+      opensInDays: null,
+    };
+    const offers = offersMap.get(store.id) ?? NO_OFFERS_SUMMARY;
 
     const subCategories = await db
       .select()
@@ -365,7 +492,13 @@ catalogRouter.get(
         name: store.name,
         logoUrl: store.logoUrl,
         coverUrl: store.coverUrl,
-        isOpen: openMap.get(store.id) ?? false,
+        isOpen: hours.isOpen,
+        closesAt: hours.closesAt,
+        opensAt: hours.opensAt,
+        opensInDays: hours.opensInDays,
+        hasOffers: offers.hasOffers,
+        maxDiscountPercent: offers.maxDiscountPercent,
+        isNew: isStoreNew(store.createdAt, now),
         ratingAvg: store.ratingAvg,
         ratingCount: store.ratingCount,
         distanceMeters: roadRoute?.distanceMeters ?? null,
@@ -566,9 +699,8 @@ catalogRouter.get(
       );
     if (!row) throw notFound("المتجر غير موجود");
 
-    const [settings, openMap, hours, roadRoute] = await Promise.all([
+    const [settings, hours, offersMap, roadRoute] = await Promise.all([
       getPlatformSettingsRow(),
-      computeStoreOpenMap(db, [row.store], now),
       // The same rows the store side writes and the open check reads, so the customer's week and the
       // platform's open state can never disagree.
       db
@@ -576,6 +708,7 @@ catalogRouter.get(
         .from(storeWorkingHours)
         .where(eq(storeWorkingHours.storeId, storeId))
         .orderBy(asc(storeWorkingHours.dayOfWeek)),
+      computeStoreOffersMap([storeId], now),
       query.lat !== undefined && query.lng !== undefined
         ? getRoadRoute(
             { lat: query.lat, lng: query.lng },
@@ -583,6 +716,13 @@ catalogRouter.get(
           )
         : Promise.resolve(null),
     ]);
+
+    const hoursSummary = getStoreHoursSummary(
+      row.store.manualOverride as ManualStoreOverride,
+      hours,
+      now,
+    );
+    const offers = offersMap.get(storeId) ?? NO_OFFERS_SUMMARY;
 
     res.json({
       store: {
@@ -594,7 +734,13 @@ catalogRouter.get(
         categoryNameAr: row.category.nameAr,
         phone: row.store.phone,
         addressText: row.store.addressText,
-        isOpen: openMap.get(row.store.id) ?? false,
+        isOpen: hoursSummary.isOpen,
+        closesAt: hoursSummary.closesAt,
+        opensAt: hoursSummary.opensAt,
+        opensInDays: hoursSummary.opensInDays,
+        hasOffers: offers.hasOffers,
+        maxDiscountPercent: offers.maxDiscountPercent,
+        isNew: isStoreNew(row.store.createdAt, now),
         distanceMeters: roadRoute?.distanceMeters ?? null,
         estimatedDeliveryMinutes: computeEstimatedDeliveryMinutes(
           1,

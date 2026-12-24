@@ -197,6 +197,13 @@
       "when": 1798079242505,
       "tag": "0027_wet_vulcan",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798122601311,
+      "tag": "0028_late_frightful_four",
+      "breakpoints": true
     }
   ]
 }

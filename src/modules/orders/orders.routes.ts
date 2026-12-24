@@ -1,11 +1,14 @@
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "../../db/index.ts";
-import { parentOrders } from "../../db/schema/index.ts";
+import { orderItems, orderStops, parentOrders, stores } from "../../db/schema/index.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { customerOrderView } from "../../services/customer-view.service.ts";
-import { getParentStatusesForDisplay } from "../../services/order-lifecycle.service.ts";
+import {
+  getParentStatusesForCustomerFilter,
+  isStopDropped,
+} from "../../services/order-lifecycle.service.ts";
 import {
   cancelCustomerOrder,
   checkoutCustomerOrder,
@@ -37,7 +40,7 @@ ordersCoreRouter.get("/", validate({ query: listOrdersQuery }), async (req, res)
 
   const conditions = [eq(parentOrders.customerId, req.user!.id)];
   if (status !== undefined) {
-    conditions.push(inArray(parentOrders.status, getParentStatusesForDisplay(status)));
+    conditions.push(inArray(parentOrders.status, getParentStatusesForCustomerFilter(status)));
   }
   if (cursor !== undefined) {
     // Paged by id, which is written in the order the orders were placed, so a new order arriving
@@ -53,8 +56,78 @@ ordersCoreRouter.get("/", validate({ query: listOrdersQuery }), async (req, res)
     .limit(limit + 1);
 
   const page = rows.slice(0, limit);
+  const orderIds = page.map((order) => order.id);
+
+  const stopRows =
+    orderIds.length > 0
+      ? await db
+          .select({
+            stopId: orderStops.id,
+            parentOrderId: orderStops.parentOrderId,
+            status: orderStops.status,
+            storeName: stores.name,
+          })
+          .from(orderStops)
+          .innerJoin(stores, eq(orderStops.storeId, stores.id))
+          .where(inArray(orderStops.parentOrderId, orderIds))
+          .orderBy(asc(orderStops.sequenceOrder), asc(orderStops.id))
+      : [];
+
+  const stopIds = stopRows.map((s) => s.stopId);
+  const itemCountRows =
+    stopIds.length > 0
+      ? await db
+          .select({
+            orderStopId: orderItems.orderStopId,
+            activeQty: sql<number>`coalesce(sum(${orderItems.quantity}) filter (where not ${orderItems.isRemovedByStore}), 0)::int`,
+            totalQty: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int`,
+          })
+          .from(orderItems)
+          .where(inArray(orderItems.orderStopId, stopIds))
+          .groupBy(orderItems.orderStopId)
+      : [];
+
+  const stopsByOrderId = new Map<number, typeof stopRows>();
+  for (const row of stopRows) {
+    const list = stopsByOrderId.get(row.parentOrderId);
+    if (list) {
+      list.push(row);
+    } else {
+      stopsByOrderId.set(row.parentOrderId, [row]);
+    }
+  }
+
+  const itemCountsByStopId = new Map<number, { activeQty: number; totalQty: number }>();
+  for (const row of itemCountRows) {
+    itemCountsByStopId.set(row.orderStopId, {
+      activeQty: row.activeQty,
+      totalQty: row.totalQty,
+    });
+  }
+
   res.json({
-    orders: page.map((order) => customerOrderView(order)),
+    orders: page.map((order) => {
+      const stopsForOrder = stopsByOrderId.get(order.id) ?? [];
+      const activeStops = stopsForOrder.filter((s) => !isStopDropped(s.status));
+      const displayStops = activeStops.length > 0 ? activeStops : stopsForOrder;
+      const storeNames = [...new Set(displayStops.map((s) => s.storeName))];
+      const activeItemsCount = displayStops.reduce(
+        (sum, s) => sum + (itemCountsByStopId.get(s.stopId)?.activeQty ?? 0),
+        0,
+      );
+      const itemsCount =
+        activeStops.length > 0 || activeItemsCount > 0
+          ? activeItemsCount
+          : displayStops.reduce(
+              (sum, s) => sum + (itemCountsByStopId.get(s.stopId)?.totalQty ?? 0),
+              0,
+            );
+      return {
+        ...customerOrderView(order),
+        storeNames,
+        itemsCount,
+      };
+    }),
     nextCursor: rows.length > limit ? (page[page.length - 1]?.id ?? null) : null,
   });
 });
@@ -85,7 +158,7 @@ ordersCoreRouter.post(
 
 ordersCoreRouter.post("/:id/cancel", validate({ params: orderIdParam }), async (req, res) => {
   const reason =
-    typeof req.body?.reason === "string" ? req.body.reason.slice(0, 300) : "Cancelled by customer";
+    typeof req.body?.reason === "string" ? req.body.reason.slice(0, 300) : "تم الإلغاء بناءً على طلب العميل";
   const cancelledOrder = await cancelCustomerOrder(req.user!.id, Number(req.params.id), reason);
   res.json({ order: customerOrderView(cancelledOrder) });
 });

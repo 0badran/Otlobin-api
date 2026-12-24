@@ -195,9 +195,8 @@ export const orderItems = pgTable("order_items", {
 
 /**
  * One item a store could not supply, with what the platform did about it. Written for every
- * shortage, whichever answer produced it, so a decision is never guessed from the line's final
- * state: `pending` exists only for the ask preference and always resolves into applied or refunded,
- * at the customer's answer or when the ten-minute window runs out, whichever comes first.
+ * shortage, resolved immediately as either applied (substitute) or refunded according to the
+ * order's checkout preference.
  */
 export const orderItemSubstitutions = pgTable(
   "order_item_substitutions",
@@ -214,7 +213,7 @@ export const orderItemSubstitutions = pgTable(
       .references(() => orderItems.id, { onDelete: "cascade" }),
     /** The preference the order carried when the shortage was reported. */
     preference: varchar("preference", { length: 20 }).notNull(),
-    status: varchar("status", { length: 20 }).notNull().default("pending"),
+    status: varchar("status", { length: 20 }).notNull(),
     substituteProductId: integer("substitute_product_id").references(() => products.id, {
       onDelete: "set null",
     }),
@@ -227,7 +226,6 @@ export const orderItemSubstitutions = pgTable(
     originalUnitPricePiasters: integer("original_unit_price_piasters").notNull(),
     /** What the customer is charged per unit once the substitute is applied: never more. */
     chargedUnitPricePiasters: integer("charged_unit_price_piasters"),
-    expiresAt: timestamp("expires_at", { withTimezone: true }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -235,7 +233,6 @@ export const orderItemSubstitutions = pgTable(
   (table) => [
     uniqueIndex("order_item_substitutions_item_idx").on(table.orderItemId),
     index("order_item_substitutions_order_idx").on(table.parentOrderId),
-    index("order_item_substitutions_pending_idx").on(table.status, table.expiresAt),
   ],
 );
 

@@ -1,5 +1,6 @@
 import type { orderIssues, orderItems, orderStops, parentOrders } from "../db/schema/index.ts";
 import type { CartPreviewResult, StoreGroupPreview } from "./cart-pricing.service.ts";
+import { formatCancelReasonAr } from "./notification.service.ts";
 import { getCustomerDisplayStatus } from "./order-lifecycle.service.ts";
 
 type ParentOrderRow = typeof parentOrders.$inferSelect;
@@ -37,7 +38,7 @@ export function customerOrderView(order: ParentOrderRow) {
     deliveredAt: order.deliveredAt,
     customerConfirmedAt: order.customerConfirmedAt,
     cancelledAt: order.cancelledAt,
-    cancelReason: order.cancelReason,
+    cancelReason: order.cancelReason ? formatCancelReasonAr(order.cancelReason) : null,
     deliveryZoneId: order.deliveryZoneId,
     deliveryAreaId: order.deliveryAreaId,
     addressSnapshot: order.addressSnapshot,
@@ -56,7 +57,7 @@ export function customerStopView(stop: OrderStopRow) {
     status: stop.status,
     originalSubtotalPiasters: stop.originalSubtotalPiasters,
     subtotalPiasters: stop.subtotalPiasters,
-    cancelReason: stop.cancelReason,
+    cancelReason: stop.cancelReason ? formatCancelReasonAr(stop.cancelReason) : null,
     respondedAt: stop.respondedAt,
     driverArrivedAt: stop.driverArrivedAt,
     pickedUpAt: stop.pickedUpAt,

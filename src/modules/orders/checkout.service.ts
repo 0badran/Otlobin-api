@@ -1,7 +1,5 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import {
-  GOODS_TAKEN_STOP_STATUSES,
-  LEDGER_ENTRY_TYPES,
   PARENT_ORDER_STATUSES,
   STOP_CANCEL_REASONS,
   STOP_STATUSES,
@@ -9,14 +7,13 @@ import {
   USER_ROLES,
   type SubstitutionPreference,
 } from "../../config/constants.ts";
-import { db, type DbTransaction } from "../../db/index.ts";
+import { db } from "../../db/index.ts";
 import {
   addresses,
   cartItems,
   carts,
   deliveryAreas,
   deliveryZones,
-  financialLedger,
   orderItems,
   orderStatusHistory,
   orderStops,
@@ -43,9 +40,8 @@ import {
   isStopDropped,
   NON_CANCELLABLE_PARENT_STATUSES,
   revokePendingStopPickupOtps,
-  syncParentOrderTotalsAndState,
 } from "../../services/order-lifecycle.service.ts";
-import { badRequest, conflict, forbidden, notFound } from "../../utils/errors.ts";
+import { badRequest, conflict, forbidden } from "../../utils/errors.ts";
 import { formatStopCode, generateOrderNumber } from "../../utils/order-code.ts";
 import { isTerminalTrackingStatus } from "./order-tracking.service.ts";
 
@@ -401,7 +397,10 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
   return {
     order: {
       ...customerOrderView(order),
-      canSelfCancel: isOrderSelfCancellable(order),
+      canSelfCancel: isOrderSelfCancellable(
+        order,
+        stopRows.map((s) => s.stop),
+      ),
     },
     driver: driverRow
       ? {
@@ -413,155 +412,8 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       ...customerStopView(s.stop),
       storeName: s.storeName,
       categoryId: s.categoryId,
-      canCancel:
-        !(GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(s.stop.status) &&
-        !isStopDropped(s.stop.status) &&
-        !NON_CANCELLABLE_PARENT_STATUSES.has(order.status),
       items: items.filter((i) => i.orderStopId === s.stop.id).map(customerItemView),
     })),
-  };
-}
-
-/**
- * A store that prepared its part of an order the customer then cancelled is still paid for what it
- * prepared, and the platform still earns its commission on that value. No driver reaches that store,
- * so the cash payout cannot happen at a pickup: the platform's debt to the store is recorded for an
- * admin to settle, and the commission is accrued like any other.
- */
-async function recordPreparedStoreCancellation(
-  tx: DbTransaction,
-  params: { order: typeof parentOrders.$inferSelect; stop: typeof orderStops.$inferSelect; now: Date },
-) {
-  const { order, stop, now } = params;
-  if (stop.subtotalPiasters <= 0) {
-    return;
-  }
-
-  const entries: Array<typeof financialLedger.$inferInsert> = [];
-
-  if (stop.commissionPiasters > 0) {
-    entries.push({
-      parentOrderId: order.id,
-      orderStopId: stop.id,
-      storeId: stop.storeId,
-      accountScope: "platform",
-      entryType: LEDGER_ENTRY_TYPES.COMMISSION_ACCRUED,
-      amountPiasters: stop.commissionPiasters,
-      note: `Platform commission on stop ${stop.stopCode}, prepared then cancelled`,
-    });
-  }
-
-  if (stop.driverPayStorePiasters > 0) {
-    entries.push({
-      parentOrderId: order.id,
-      orderStopId: stop.id,
-      storeId: stop.storeId,
-      accountScope: "store",
-      entryType: LEDGER_ENTRY_TYPES.STORE_PAYOUT_OWED,
-      amountPiasters: stop.driverPayStorePiasters,
-      note: `Store prepared stop ${stop.stopCode} and the order was cancelled; platform owes this`,
-    });
-  }
-
-  if (entries.length > 0) {
-    await tx.insert(financialLedger).values(entries);
-  }
-
-  await tx
-    .update(orderStops)
-    .set({ cancelReasonCode: STOP_CANCEL_REASONS.CUSTOMER, updatedAt: now })
-    .where(eq(orderStops.id, stop.id));
-}
-
-/**
- * Cancels one store's part of an order. Allowed while that store still holds the goods: from the
- * first pickup the driver is carrying them and the part stands. The rest of the order carries on,
- * and the order itself only ends when this was the last part left.
- */
-export async function cancelCustomerOrderStop(customerId: number, orderId: number, stopId: number) {
-  const result = await db.transaction(async (tx) => {
-    const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
-
-    const [stop] = await tx
-      .select()
-      .from(orderStops)
-      .where(and(eq(orderStops.id, stopId), eq(orderStops.parentOrderId, orderId)))
-      .for("update");
-    if (!stop) throw notFound("جزء الطلب المطلوب غير موجود");
-    // The stop's own cut-off answers first, so an order already on the road still says why.
-    if ((GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(stop.status)) {
-      throw conflict(
-        "استلم المندوب الطلب من هذا المتجر بالفعل ولا يمكن إلغاء هذا الجزء",
-        "GOODS_ALREADY_PICKED_UP",
-      );
-    }
-    if (NON_CANCELLABLE_PARENT_STATUSES.has(order.status)) {
-      throw badRequest("لا يمكن تعديل أو إلغاء الطلب في حالته الحالية", "CANNOT_CANCEL");
-    }
-    if (isStopDropped(stop.status)) {
-      throw badRequest("هذا المتجر لم يعد ضمن الطلب", "STOP_ALREADY_DROPPED");
-    }
-
-    const now = new Date();
-    await tx
-      .update(orderStops)
-      .set({
-        status: STOP_STATUSES.CUSTOMER_CANCELLED,
-        customerResolutionPending: false,
-        cancelReason: "Cancelled by customer",
-        updatedAt: now,
-      })
-      .where(eq(orderStops.id, stop.id));
-
-    await recordPreparedStoreCancellation(tx, { order, stop, now });
-    await revokePendingStopPickupOtps(tx, [stop.id], { now });
-
-    const sync = await syncParentOrderTotalsAndState(tx, orderId, {
-      actorUserId: customerId,
-      actorRole: USER_ROLES.CUSTOMER,
-      note: `Customer cancelled the part of stop ${stop.stopCode}`,
-      cancelReason: "Customer cancelled the last store on the order",
-      now,
-    });
-
-    const [store] = await tx
-      .select({ name: stores.name })
-      .from(stores)
-      .where(eq(stores.id, stop.storeId));
-
-    return {
-      order: sync.order,
-      previousStatus: sync.previousStatus,
-      newStatus: sync.newStatus,
-      storeId: stop.storeId,
-      storeName: store?.name ?? "",
-      driverId: order.driverId,
-    };
-  });
-
-  await emitAndPushToStore(result.storeId, "store:stop_cancelled", {
-    parentOrderId: result.order.id,
-    stopId,
-  });
-  if (result.driverId) {
-    await emitAndPushToUser(result.driverId, "order:stop_cancelled", {
-      parentOrderId: result.order.id,
-      stopId,
-    });
-  }
-  if (result.newStatus === PARENT_ORDER_STATUSES.CANCELLED) {
-    await notifyCustomerOrderCancelled({
-      customerId: result.order.customerId,
-      parentOrderId: result.order.id,
-      orderNumber: result.order.orderNumber,
-      status: result.newStatus,
-      cancelReason: result.order.cancelReason,
-    });
-  }
-
-  return {
-    ...result.order,
-    displayStatus: getCustomerDisplayStatus(result.order.status),
   };
 }
 
@@ -603,19 +455,20 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
   const result = await db.transaction(async (tx) => {
     const order = await getCustomerOrderOrThrow(tx, customerId, orderId, { forUpdate: true });
 
-    if (order.selfCancelLockedAt !== null) {
-      throw forbidden(
-        "لا يمكن إلغاء الطلب مباشرةً بعد استلام المندوب من أول متجر",
-        "SELF_CANCEL_LOCKED",
-      );
-    }
-
     if (NON_CANCELLABLE_PARENT_STATUSES.has(order.status)) {
       throw badRequest("لا يمكن إلغاء الطلب في حالته الحالية", "CANNOT_CANCEL");
     }
 
-    const now = new Date();
     const stops = await tx.select().from(orderStops).where(eq(orderStops.parentOrderId, orderId));
+
+    if (!isOrderSelfCancellable(order, stops)) {
+      throw forbidden(
+        "لا يمكن إلغاء الطلب بعد تأكيد المتجر وبداية التجهيز",
+        "SELF_CANCEL_LOCKED",
+      );
+    }
+
+    const now = new Date();
     const liveStops = stops.filter((s) => !isStopDropped(s.status));
     const cancellableStopIds = liveStops.map((s) => s.id);
 
@@ -626,15 +479,10 @@ export async function cancelCustomerOrder(customerId: number, orderId: number, r
           status: STOP_STATUSES.CUSTOMER_CANCELLED,
           customerResolutionPending: false,
           cancelReason: reason,
+          cancelReasonCode: STOP_CANCEL_REASONS.CUSTOMER,
           updatedAt: now,
         })
         .where(inArray(orderStops.id, cancellableStopIds));
-
-      // Stores that had already prepared their part are paid for it even though the customer
-      // walked away; the ones that had not answered earn nothing.
-      for (const stop of liveStops) {
-        await recordPreparedStoreCancellation(tx, { order, stop, now });
-      }
 
       await revokePendingStopPickupOtps(tx, cancellableStopIds, { now });
     }

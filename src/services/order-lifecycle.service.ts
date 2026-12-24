@@ -1,10 +1,15 @@
 import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   CUSTOMER_DISPLAY_STATUSES,
+  CUSTOMER_ORDER_FILTERS,
+  CUSTOMER_TIMELINE_STATUSES,
+  GOODS_TAKEN_STOP_STATUSES,
   OTP_TYPES,
   PARENT_ORDER_STATUSES,
   STOP_STATUSES,
   type CustomerDisplayStatus,
+  type CustomerOrderFilter,
+  type CustomerTimelineStatus,
   type OtpType,
   type ParentOrderStatus,
 } from "../config/constants.ts";
@@ -43,11 +48,30 @@ export const NON_CANCELLABLE_PARENT_STATUSES = new Set<string>([
   PARENT_ORDER_STATUSES.CANCELLED,
 ]);
 
-export function isOrderSelfCancellable(order: {
-  selfCancelLockedAt: Date | null;
-  status: string;
-}): boolean {
-  return order.selfCancelLockedAt === null && !NON_CANCELLABLE_PARENT_STATUSES.has(order.status);
+export function isOrderSelfCancellable(
+  order: {
+    selfCancelLockedAt: Date | null;
+    status: string;
+  },
+  stops?: ReadonlyArray<{ status: string }>,
+): boolean {
+  if (order.selfCancelLockedAt !== null) {
+    return false;
+  }
+  if (order.status !== PARENT_ORDER_STATUSES.AWAITING_STORES) {
+    return false;
+  }
+  if (
+    stops?.some(
+      (s) =>
+        s.status === STOP_STATUSES.ACCEPTED ||
+        s.status === STOP_STATUSES.DRIVER_ARRIVED ||
+        (GOODS_TAKEN_STOP_STATUSES as readonly string[]).includes(s.status),
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export async function getCustomerOrderOrThrow(
@@ -88,12 +112,12 @@ export async function revokePendingStopPickupOtps(
 
 /**
  * Maps internal parent order status to the simplified customer tracking status.
- * Note: ready_for_driver, driver_assigned, and in_pickup all map to preparing_order.
+ * Note: awaiting_stores, ready_for_driver, driver_assigned, and in_pickup all map to preparing_order.
+ * Operational return states (returning, returned) are presented as cancelled to the customer.
  */
 export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus {
   switch (status) {
     case PARENT_ORDER_STATUSES.AWAITING_STORES:
-      return CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES;
     case PARENT_ORDER_STATUSES.READY_FOR_DRIVER:
     case PARENT_ORDER_STATUSES.DRIVER_ASSIGNED:
     case PARENT_ORDER_STATUSES.IN_PICKUP:
@@ -103,9 +127,7 @@ export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus 
     case PARENT_ORDER_STATUSES.DELIVERED:
       return CUSTOMER_DISPLAY_STATUSES.DELIVERED;
     case PARENT_ORDER_STATUSES.RETURNING:
-      return CUSTOMER_DISPLAY_STATUSES.RETURNING;
     case PARENT_ORDER_STATUSES.RETURNED:
-      return CUSTOMER_DISPLAY_STATUSES.RETURNED;
     case PARENT_ORDER_STATUSES.CANCELLED:
     default:
       return CUSTOMER_DISPLAY_STATUSES.CANCELLED;
@@ -113,32 +135,57 @@ export function getCustomerDisplayStatus(status: string): CustomerDisplayStatus 
 }
 
 /**
- * The internal statuses a customer-facing status stands for, so a filter can be written in the words
- * the customer sees. Several delivery-side states are one customer state; asking for it must return
- * all of them, or the list would show fewer orders than the screen counts.
+ * Maps internal parent order status to the customer tracking timeline status.
+ * Returns null for statuses that are omitted from the customer timeline (e.g. awaiting_stores).
  */
-export function getParentStatusesForDisplay(display: CustomerDisplayStatus): ParentOrderStatus[] {
-  switch (display) {
-    case CUSTOMER_DISPLAY_STATUSES.AWAITING_STORES:
-      return [PARENT_ORDER_STATUSES.AWAITING_STORES];
-    case CUSTOMER_DISPLAY_STATUSES.PREPARING_ORDER:
-      return [
-        PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
-        PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
-        PARENT_ORDER_STATUSES.IN_PICKUP,
-      ];
-    case CUSTOMER_DISPLAY_STATUSES.OUT_FOR_DELIVERY:
-      return [PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY];
-    case CUSTOMER_DISPLAY_STATUSES.DELIVERED:
-      return [PARENT_ORDER_STATUSES.DELIVERED];
-    case CUSTOMER_DISPLAY_STATUSES.RETURNING:
-      return [PARENT_ORDER_STATUSES.RETURNING];
-    case CUSTOMER_DISPLAY_STATUSES.RETURNED:
-      return [PARENT_ORDER_STATUSES.RETURNED];
-    case CUSTOMER_DISPLAY_STATUSES.CANCELLED:
+export function getCustomerTimelineStatus(status: string): CustomerTimelineStatus | null {
+  switch (status) {
+    case PARENT_ORDER_STATUSES.AWAITING_STORES:
+      return null;
+    case PARENT_ORDER_STATUSES.READY_FOR_DRIVER:
+    case PARENT_ORDER_STATUSES.DRIVER_ASSIGNED:
+    case PARENT_ORDER_STATUSES.IN_PICKUP:
+      return CUSTOMER_TIMELINE_STATUSES.PREPARING_ORDER;
+    case PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY:
+      return CUSTOMER_TIMELINE_STATUSES.OUT_FOR_DELIVERY;
+    case PARENT_ORDER_STATUSES.DELIVERED:
+      return CUSTOMER_TIMELINE_STATUSES.DELIVERED;
+    case PARENT_ORDER_STATUSES.RETURNING:
+    case PARENT_ORDER_STATUSES.RETURNED:
+    case PARENT_ORDER_STATUSES.CANCELLED:
+      return CUSTOMER_TIMELINE_STATUSES.CANCELLED;
     default:
-      return [PARENT_ORDER_STATUSES.CANCELLED];
+      return null;
   }
+}
+
+/**
+ * Explicit mapping from each customer order history filter tab to the internal parent order
+ * statuses it includes.
+ */
+export const CUSTOMER_ORDER_FILTER_STATUSES: Record<
+  CustomerOrderFilter,
+  readonly ParentOrderStatus[]
+> = {
+  [CUSTOMER_ORDER_FILTERS.ACTIVE]: [
+    PARENT_ORDER_STATUSES.AWAITING_STORES,
+    PARENT_ORDER_STATUSES.READY_FOR_DRIVER,
+    PARENT_ORDER_STATUSES.DRIVER_ASSIGNED,
+    PARENT_ORDER_STATUSES.IN_PICKUP,
+    PARENT_ORDER_STATUSES.OUT_FOR_DELIVERY,
+  ],
+  [CUSTOMER_ORDER_FILTERS.COMPLETED]: [PARENT_ORDER_STATUSES.DELIVERED],
+  [CUSTOMER_ORDER_FILTERS.CANCELLED]: [
+    PARENT_ORDER_STATUSES.CANCELLED,
+    PARENT_ORDER_STATUSES.RETURNING,
+    PARENT_ORDER_STATUSES.RETURNED,
+  ],
+};
+
+export function getParentStatusesForCustomerFilter(
+  filter: CustomerOrderFilter,
+): ParentOrderStatus[] {
+  return [...CUSTOMER_ORDER_FILTER_STATUSES[filter]];
 }
 
 export interface SyncOrderOptions {
@@ -235,7 +282,7 @@ export async function syncParentOrderTotalsAndState(
       // Nothing is left to deliver: the only case where one store failing kills the whole order.
       nextStatus = PARENT_ORDER_STATUSES.CANCELLED;
       nextCancelledAt = new Date();
-      nextCancelReason = options.cancelReason ?? "No store could supply the order";
+      nextCancelReason = options.cancelReason ?? "لم يتمكن أي متجر من توفير أصناف الطلب";
     }
   }
 

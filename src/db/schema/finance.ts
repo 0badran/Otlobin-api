@@ -27,8 +27,6 @@ export const platformSettings = pgTable("platform_settings", {
   fallbackCommissionBps: integer("fallback_commission_bps").notNull().default(1000),
   /** How long a store has to answer a stop before the stop counts as rejected. */
   storeSlaMinutes: integer("store_sla_minutes").notNull().default(5),
-  /** How long the customer has to answer one item decision before it refunds itself. */
-  substitutionDecisionMinutes: integer("substitution_decision_minutes").notNull().default(10),
   /** How many stores one slot of an order may be moved through before the part is dropped. */
   storeReplacementAttempts: integer("store_replacement_attempts").notNull().default(2),
   /** Minutes after a driver is given an order before his company is told he has collected nothing. */
