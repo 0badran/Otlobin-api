@@ -12,6 +12,7 @@ import {
   users,
 } from "../../db/schema/index.ts";
 import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts";
+import { authAttemptLimiter } from "../../middlewares/rate-limit.middleware.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
@@ -19,7 +20,6 @@ import { saveCompressedImage } from "../../services/image.service.ts";
 import { isStopDropped } from "../../services/order-lifecycle.service.ts";
 import { buildEtaRangeMinutes, getRoadRoute } from "../../services/routing.service.ts";
 import { getSocketIO } from "../../realtime/socket.ts";
-import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
 import { ageFromBirthDate } from "../../utils/validation.ts";
 import {
@@ -178,31 +178,36 @@ driverRouter.post("/profile/photo", imageUpload.single("photo"), async (req, res
   res.json({ photoUrl });
 });
 
-driverRouter.patch("/password", validate({ body: driverPasswordBody }), async (req, res) => {
-  const { currentPassword, newPassword } = req.body as z.infer<typeof driverPasswordBody>;
+driverRouter.patch(
+  "/password",
+  authAttemptLimiter,
+  validate({ body: driverPasswordBody }),
+  async (req, res) => {
+    const { currentPassword, newPassword } = req.body as z.infer<typeof driverPasswordBody>;
 
-  const [user] = await db.select().from(users).where(eq(users.id, req.user!.id));
-  if (!user?.passwordHash) {
-    throw badRequest("This account has no password to change", "NO_PASSWORD");
-  }
+    const [user] = await db.select().from(users).where(eq(users.id, req.user!.id));
+    if (!user?.passwordHash) {
+      throw badRequest("This account has no password to change", "NO_PASSWORD");
+    }
 
-  const matches = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!matches) {
-    throw badRequest("Current password is incorrect", "INVALID_PASSWORD");
-  }
+    const matches = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!matches) {
+      throw badRequest("Current password is incorrect", "INVALID_PASSWORD");
+    }
 
-  const passwordHash = await bcrypt.hash(newPassword, 10);
-  await db
-    .update(users)
-    .set({ passwordHash, hasDefaultPassword: false, updatedAt: new Date() })
-    .where(eq(users.id, user.id));
-  await revokeActiveRefreshTokens(db, user.id);
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await db
+      .update(users)
+      .set({ passwordHash, hasDefaultPassword: false, updatedAt: new Date() })
+      .where(eq(users.id, user.id));
 
-  res.json({
-    message: "Password changed. Other devices have been signed out.",
-    requiresRelogin: false,
-  });
-});
+    res.json({
+      message: "Password changed successfully.",
+      requiresRelogin: false,
+      hasDefaultPassword: false,
+    });
+  },
+);
 
 /**
  * Everything the driver has to work, and only that: the company assigns, so there is no pool.

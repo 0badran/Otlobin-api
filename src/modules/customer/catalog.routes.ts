@@ -192,7 +192,7 @@ async function listCustomerStores(options: {
     name: string;
     logoUrl: string | null;
     coverUrl: string | null;
-    addressText: string;
+    addressText: string | null;
     categoryId: number;
     categoryNameAr: string;
     isOpen: boolean;

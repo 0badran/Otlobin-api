@@ -5,6 +5,7 @@ import { z } from "zod";
 import { GOODS_TAKEN_STOP_STATUSES } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import { orderStops, parentOrders, stores, users } from "../../db/schema/index.ts";
+import { authAttemptLimiter } from "../../middlewares/rate-limit.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import {
   emitAndPushToStore,
@@ -12,7 +13,6 @@ import {
   notifyDriverAssigned,
 } from "../../services/notification.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
-import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import {
   assignDriverBody,
   availableOrdersQuerySchema,
@@ -66,11 +66,13 @@ shippingCompanyRoutes.get("/me", async (req, res) => {
 });
 
 /**
- * The company sets its own password. Mirrors PATCH /driver/password: verify the current one, hash
- * the new one, clear hasDefaultPassword, and revoke every refresh token so other devices are out.
+ * The company sets its own password. Mirrors PATCH /driver/password and PATCH /store/me/password:
+ * verify the current one, hash the new one, and clear hasDefaultPassword. Active sessions are NOT
+ * revoked automatically; signing out other devices requires POST /api/v1/auth/logout-all explicitly.
  */
 shippingCompanyRoutes.patch(
   "/me/password",
+  authAttemptLimiter,
   validate({ body: companyPasswordBody }),
   async (req, res) => {
     const { currentPassword, newPassword } = req.body as z.infer<typeof companyPasswordBody>;
@@ -90,10 +92,9 @@ shippingCompanyRoutes.patch(
       .update(users)
       .set({ passwordHash, hasDefaultPassword: false, updatedAt: new Date() })
       .where(eq(users.id, user.id));
-    await revokeActiveRefreshTokens(db, user.id);
 
     res.json({
-      message: "Password changed. Other devices have been signed out.",
+      message: "Password changed successfully.",
       requiresRelogin: false,
       hasDefaultPassword: false,
     });

@@ -17,6 +17,14 @@ export const STORE_STAFF_ROLES = {
 } as const;
 export type StoreStaffRole = (typeof STORE_STAFF_ROLES)[keyof typeof STORE_STAFF_ROLES];
 
+export const STORE_JOIN_REQUEST_STATUSES = {
+  PENDING: "pending",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+} as const;
+export type StoreJoinRequestStatus =
+  (typeof STORE_JOIN_REQUEST_STATUSES)[keyof typeof STORE_JOIN_REQUEST_STATUSES];
+
 export const VEHICLE_TYPES = {
   BICYCLE: "bicycle",
   MOTORCYCLE: "motorcycle",

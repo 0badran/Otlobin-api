@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   GOODS_TAKEN_STOP_STATUSES,
   PARENT_ORDER_STATUSES,
+  STORE_JOIN_REQUEST_STATUSES,
   STORE_STAFF_ROLES,
   USER_ROLES,
 } from "../../config/constants.ts";
@@ -17,6 +18,8 @@ import {
   parentOrders,
   products,
   shippingCompanyProfiles,
+  storeCategories,
+  storeJoinRequests,
   stores,
   storeUsers,
   users,
@@ -25,6 +28,7 @@ import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
+import { sendStoreJoinDecisionEmail } from "../../services/email.service.ts";
 import { deleteUploadedFile, saveCompressedImage } from "../../services/image.service.ts";
 import { emitAndPushToUser, notifyDriverAssigned } from "../../services/notification.service.ts";
 import { listStoreReliability } from "../../services/store-reliability.service.ts";
@@ -33,7 +37,7 @@ import {
   listReturnedStops,
   revokePendingStopPickupOtps,
 } from "../../services/order-lifecycle.service.ts";
-import { revokeActiveRefreshTokens } from "../auth/auth.service.ts";
+import { resetAccountPasswordToDefault, revokeActiveRefreshTokens } from "../auth/auth.service.ts";
 import { createShippingCompanyBody } from "../shipping-company/shipping-company.schema.ts";
 import {
   acceptCommissionClaim,
@@ -46,6 +50,7 @@ import { badRequest, conflict, notFound } from "../../utils/errors.ts";
 import {
   adminIdParam,
   adminOrdersQuerySchema,
+  approveStoreJoinRequestBody,
   banCustomerBody,
   codBlockBody,
   createStoreBody,
@@ -53,8 +58,10 @@ import {
   reassignDriverBody,
   adminClaimListQuery,
   rejectClaimBody,
+  rejectStoreJoinRequestBody,
   returnsQuerySchema,
   settlementRangeQuery,
+  storeJoinRequestListQuery,
   storeReliabilityQuery,
   updateIssueBody,
   updateStoreAdminBody,
@@ -68,7 +75,19 @@ adminOperationsRouter.post(
   validate({ body: createStoreBody }),
   async (req, res) => {
     const body = req.body as z.infer<typeof createStoreBody>;
-    const passwordHash = await bcrypt.hash(body.ownerPassword, 10);
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phone, body.ownerPhone));
+    if (existing) {
+      throw conflict("Phone number is already registered", "PHONE_TAKEN");
+    }
+
+    const initialPassword = body.ownerPassword ?? body.ownerPhone;
+    const passwordHash = await bcrypt.hash(initialPassword, 10);
+    const hasDefaultPassword =
+      body.ownerPassword === undefined || body.ownerPassword === body.ownerPhone;
+    const resolvedOwnerName = (body.ownerName ?? body.name).slice(0, 120);
 
     const created = await db.transaction(async (tx) => {
       const [store] = await tx
@@ -77,7 +96,8 @@ adminOperationsRouter.post(
           categoryId: body.categoryId,
           name: body.name,
           phone: body.phone,
-          addressText: body.addressText,
+          email: body.email ?? null,
+          addressText: body.addressText ?? null,
           lat: body.lat,
           lng: body.lng,
           isApproved: body.isApproved,
@@ -89,9 +109,10 @@ adminOperationsRouter.post(
         .insert(users)
         .values({
           phone: body.ownerPhone,
-          name: body.ownerName,
+          name: resolvedOwnerName,
           passwordHash,
           role: USER_ROLES.STORE_USER,
+          hasDefaultPassword,
         })
         .returning();
 
@@ -101,10 +122,293 @@ adminOperationsRouter.post(
         staffRole: STORE_STAFF_ROLES.OWNER,
       });
 
-      return { store, ownerUser: { id: ownerUser.id, phone: ownerUser.phone, name: ownerUser.name } };
+      return {
+        store,
+        ownerUser: {
+          id: ownerUser.id,
+          phone: ownerUser.phone,
+          name: ownerUser.name,
+          hasDefaultPassword: ownerUser.hasDefaultPassword,
+        },
+      };
     });
 
     res.status(201).json(created);
+  },
+);
+
+adminOperationsRouter.get(
+  "/store-join-requests",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ query: storeJoinRequestListQuery }),
+  async (req, res) => {
+    const query = req.validatedQuery as z.infer<typeof storeJoinRequestListQuery>;
+    const baseQuery = db
+      .select({
+        id: storeJoinRequests.id,
+        categoryId: storeJoinRequests.categoryId,
+        categoryNameAr: storeCategories.nameAr,
+        name: storeJoinRequests.name,
+        phone: storeJoinRequests.phone,
+        email: storeJoinRequests.email,
+        addressText: storeJoinRequests.addressText,
+        lat: storeJoinRequests.lat,
+        lng: storeJoinRequests.lng,
+        ownerName: storeJoinRequests.ownerName,
+        ownerPhone: storeJoinRequests.ownerPhone,
+        hasDefaultPassword: storeJoinRequests.hasDefaultPassword,
+        notes: storeJoinRequests.notes,
+        status: storeJoinRequests.status,
+        rejectionReason: storeJoinRequests.rejectionReason,
+        reviewedByAdminId: storeJoinRequests.reviewedByAdminId,
+        reviewedAt: storeJoinRequests.reviewedAt,
+        createdStoreId: storeJoinRequests.createdStoreId,
+        createdAt: storeJoinRequests.createdAt,
+        updatedAt: storeJoinRequests.updatedAt,
+      })
+      .from(storeJoinRequests)
+      .leftJoin(storeCategories, eq(storeCategories.id, storeJoinRequests.categoryId));
+
+    const requests = query.status
+      ? await baseQuery
+          .where(eq(storeJoinRequests.status, query.status))
+          .orderBy(desc(storeJoinRequests.createdAt))
+      : await baseQuery.orderBy(desc(storeJoinRequests.createdAt));
+
+    res.json({ requests });
+  },
+);
+
+adminOperationsRouter.post(
+  "/store-join-requests/:id/approve",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: approveStoreJoinRequestBody }),
+  async (req, res) => {
+    const requestId = Number(req.params.id);
+    const body = (req.body ?? {}) as z.infer<typeof approveStoreJoinRequestBody>;
+    const now = new Date();
+
+    const result = await db.transaction(async (tx) => {
+      const [joinRequest] = await tx
+        .select()
+        .from(storeJoinRequests)
+        .where(eq(storeJoinRequests.id, requestId))
+        .for("update");
+      if (!joinRequest) {
+        throw notFound("Store join request not found");
+      }
+      if (joinRequest.status !== STORE_JOIN_REQUEST_STATUSES.PENDING) {
+        throw conflict("هذا الطلب تمت مراجعته بالفعل", "JOIN_REQUEST_ALREADY_REVIEWED");
+      }
+
+      const [existingUser] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.phone, joinRequest.ownerPhone));
+      if (existingUser) {
+        throw conflict("رقم هاتف المالك مسجل بالفعل", "PHONE_TAKEN");
+      }
+
+      const passwordHash =
+        joinRequest.ownerPasswordHash ?? (await bcrypt.hash(joinRequest.ownerPhone, 10));
+      const resolvedOwnerName = (joinRequest.ownerName ?? joinRequest.name).slice(0, 120);
+
+      const [store] = await tx
+        .insert(stores)
+        .values({
+          categoryId: joinRequest.categoryId,
+          name: joinRequest.name,
+          phone: joinRequest.phone,
+          email: joinRequest.email,
+          addressText: joinRequest.addressText,
+          lat: joinRequest.lat,
+          lng: joinRequest.lng,
+          isApproved: true,
+          commissionBpsOverride: body.commissionBpsOverride ?? null,
+        })
+        .returning();
+
+      const [ownerUser] = await tx
+        .insert(users)
+        .values({
+          phone: joinRequest.ownerPhone,
+          name: resolvedOwnerName,
+          passwordHash,
+          role: USER_ROLES.STORE_USER,
+          hasDefaultPassword: joinRequest.hasDefaultPassword,
+        })
+        .returning();
+
+      await tx.insert(storeUsers).values({
+        userId: ownerUser.id,
+        storeId: store.id,
+        staffRole: STORE_STAFF_ROLES.OWNER,
+      });
+
+      const [updatedRequest] = await tx
+        .update(storeJoinRequests)
+        .set({
+          status: STORE_JOIN_REQUEST_STATUSES.APPROVED,
+          reviewedByAdminId: req.user!.id,
+          reviewedAt: now,
+          createdStoreId: store.id,
+          updatedAt: now,
+        })
+        .where(eq(storeJoinRequests.id, requestId))
+        .returning({
+          id: storeJoinRequests.id,
+          status: storeJoinRequests.status,
+          categoryId: storeJoinRequests.categoryId,
+          name: storeJoinRequests.name,
+          phone: storeJoinRequests.phone,
+          email: storeJoinRequests.email,
+          addressText: storeJoinRequests.addressText,
+          ownerName: storeJoinRequests.ownerName,
+          ownerPhone: storeJoinRequests.ownerPhone,
+          hasDefaultPassword: storeJoinRequests.hasDefaultPassword,
+          reviewedByAdminId: storeJoinRequests.reviewedByAdminId,
+          reviewedAt: storeJoinRequests.reviewedAt,
+          createdStoreId: storeJoinRequests.createdStoreId,
+          updatedAt: storeJoinRequests.updatedAt,
+        });
+
+      return {
+        request: updatedRequest,
+        store,
+        ownerUser: {
+          id: ownerUser.id,
+          phone: ownerUser.phone,
+          name: ownerUser.name,
+          hasDefaultPassword: ownerUser.hasDefaultPassword,
+        },
+      };
+    });
+
+    const emailSent = result.request.email
+      ? await sendStoreJoinDecisionEmail({
+          decision: "approved",
+          email: result.request.email,
+          storeName: result.store.name,
+          ownerPhone: result.ownerUser.phone ?? result.request.ownerPhone,
+          hasDefaultPassword: result.ownerUser.hasDefaultPassword,
+        })
+      : false;
+
+    res.json({ ...result, emailSent });
+  },
+);
+
+adminOperationsRouter.post(
+  "/store-join-requests/:id/reject",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam, body: rejectStoreJoinRequestBody }),
+  async (req, res) => {
+    const requestId = Number(req.params.id);
+    const { reason } = req.body as z.infer<typeof rejectStoreJoinRequestBody>;
+    const now = new Date();
+
+    const updated = await db.transaction(async (tx) => {
+      const [joinRequest] = await tx
+        .select({
+          id: storeJoinRequests.id,
+          status: storeJoinRequests.status,
+        })
+        .from(storeJoinRequests)
+        .where(eq(storeJoinRequests.id, requestId))
+        .for("update");
+      if (!joinRequest) {
+        throw notFound("Store join request not found");
+      }
+      if (joinRequest.status !== STORE_JOIN_REQUEST_STATUSES.PENDING) {
+        throw conflict("هذا الطلب تمت مراجعته بالفعل", "JOIN_REQUEST_ALREADY_REVIEWED");
+      }
+
+      const [row] = await tx
+        .update(storeJoinRequests)
+        .set({
+          status: STORE_JOIN_REQUEST_STATUSES.REJECTED,
+          rejectionReason: reason,
+          reviewedByAdminId: req.user!.id,
+          reviewedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(storeJoinRequests.id, requestId))
+        .returning({
+          id: storeJoinRequests.id,
+          status: storeJoinRequests.status,
+          name: storeJoinRequests.name,
+          email: storeJoinRequests.email,
+          ownerPhone: storeJoinRequests.ownerPhone,
+          rejectionReason: storeJoinRequests.rejectionReason,
+          reviewedByAdminId: storeJoinRequests.reviewedByAdminId,
+          reviewedAt: storeJoinRequests.reviewedAt,
+          updatedAt: storeJoinRequests.updatedAt,
+        });
+
+      return row;
+    });
+
+    const emailSent = updated.email
+      ? await sendStoreJoinDecisionEmail({
+          decision: "rejected",
+          email: updated.email,
+          storeName: updated.name,
+          reason,
+        })
+      : false;
+
+    res.json({ request: updated, emailSent });
+  },
+);
+
+adminOperationsRouter.post(
+  "/stores/:id/reset-password",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const storeId = Number(req.params.id);
+    const [ownerLink] = await db
+      .select({ userId: storeUsers.userId })
+      .from(storeUsers)
+      .where(eq(storeUsers.storeId, storeId));
+    if (!ownerLink) {
+      throw notFound("Store owner not found");
+    }
+
+    const result = await resetAccountPasswordToDefault(ownerLink.userId, USER_ROLES.STORE_USER);
+    res.json({
+      message: "Password reset to default (phone number).",
+      ...result,
+    });
+  },
+);
+
+adminOperationsRouter.post(
+  "/shipping-companies/:id/reset-password",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const result = await resetAccountPasswordToDefault(
+      Number(req.params.id),
+      USER_ROLES.SHIPPING_COMPANY,
+    );
+    res.json({
+      message: "Password reset to default (phone number).",
+      ...result,
+    });
+  },
+);
+
+adminOperationsRouter.post(
+  "/drivers/:id/reset-password",
+  requireRoles(USER_ROLES.ADMIN),
+  validate({ params: adminIdParam }),
+  async (req, res) => {
+    const result = await resetAccountPasswordToDefault(Number(req.params.id), USER_ROLES.DRIVER);
+    res.json({
+      message: "Password reset to default (phone number).",
+      ...result,
+    });
   },
 );
 

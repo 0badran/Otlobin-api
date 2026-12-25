@@ -4,12 +4,14 @@ import {
   ORDER_ISSUE_STATUSES,
   PARENT_ORDER_STATUSES,
   STOP_STATUSES,
+  STORE_JOIN_REQUEST_STATUSES,
   UNIT_TYPES,
   VEHICLE_TYPES,
 } from "../../config/constants.ts";
 import {
   cairoDateSchema,
   egyptPhoneSchema,
+  emailSchema,
   idParamSchema,
   latSchema,
   lngSchema,
@@ -144,19 +146,41 @@ export const createStoreBody = z.object({
   categoryId: z.number().int().positive(),
   name: z.string().trim().min(2).max(160),
   phone: egyptPhoneSchema,
-  addressText: z.string().trim().min(2).max(255),
+  email: emailSchema.optional(),
+  addressText: z.string().trim().min(2).max(255).optional(),
   lat: latSchema,
   lng: lngSchema,
   isApproved: z.boolean().default(true),
   commissionBpsOverride: z.number().int().min(0).max(5000).nullable().optional(),
-  ownerName: z.string().trim().min(2).max(120),
+  ownerName: z.string().trim().min(2).max(120).optional(),
   ownerPhone: egyptPhoneSchema,
-  ownerPassword: passwordSchema,
+  ownerPassword: passwordSchema.optional(),
 });
 
 export const updateStoreAdminBody = z.object({
+  email: emailSchema.nullable().optional(),
   isApproved: z.boolean().optional(),
   commissionBpsOverride: z.number().int().min(0).max(5000).nullable().optional(),
+});
+
+export const storeJoinRequestListQuery = z.object({
+  status: z
+    .enum([
+      STORE_JOIN_REQUEST_STATUSES.PENDING,
+      STORE_JOIN_REQUEST_STATUSES.APPROVED,
+      STORE_JOIN_REQUEST_STATUSES.REJECTED,
+    ])
+    .optional(),
+});
+
+export const approveStoreJoinRequestBody = z
+  .object({
+    commissionBpsOverride: z.number().int().min(0).max(5000).nullable().optional(),
+  })
+  .default({});
+
+export const rejectStoreJoinRequestBody = z.object({
+  reason: z.string().trim().min(2).max(500),
 });
 
 export const productCommissionBody = z.object({

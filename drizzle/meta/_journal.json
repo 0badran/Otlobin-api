@@ -204,6 +204,13 @@
       "when": 1798122601311,
       "tag": "0028_late_frightful_four",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798157643432,
+      "tag": "0029_bouncy_black_tarantula",
+      "breakpoints": true
     }
   ]
 }

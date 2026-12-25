@@ -203,7 +203,7 @@ export interface DriverAssignmentStopBrief {
   stopId: number;
   stopCode: string;
   storeName: string;
-  storeAddress: string;
+  storeAddress: string | null;
   storePhone: string;
   storePayPiasters: number;
 }
@@ -741,6 +741,34 @@ export async function notifyStoreMasterProductRejected(
     {
       title: "Otlob In - لم يتم اعتماد صنفك",
       body: `لم يتم اعتماد مسودة ${input.nameAr}. السبب: ${input.reason}`,
+    },
+  );
+}
+
+export interface StoreJoinRequestNotice {
+  requestId: number;
+  storeName: string;
+  ownerPhone: string;
+  categoryId: number;
+}
+
+/**
+ * Alerts admins whenever a new store submits a public join request so it does not sit unnoticed.
+ */
+export async function notifyAdminsStoreJoinRequest(
+  input: StoreJoinRequestNotice,
+): Promise<void> {
+  await emitAndPushToAdmins(
+    "admin:store_join_request",
+    {
+      requestId: input.requestId,
+      storeName: input.storeName,
+      ownerPhone: input.ownerPhone,
+      categoryId: input.categoryId,
+    },
+    {
+      title: "Otlob In - طلب انضمام متجر جديد",
+      body: `طلب انضمام متجر جديد: ${input.storeName} (${input.ownerPhone})`,
     },
   );
 }

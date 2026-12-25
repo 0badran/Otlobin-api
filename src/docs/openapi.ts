@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import { BRAND_NAME } from "../config/constants.ts";
 import {
+  approveStoreJoinRequestBody,
   areaBody,
   banCustomerBody,
   bannerPatchBody,
@@ -19,6 +20,7 @@ import {
   promoteMasterBody,
   reassignDriverBody,
   rejectClaimBody,
+  rejectStoreJoinRequestBody,
   settingsPatchBody,
   updateIssueBody,
   updateStoreAdminBody,
@@ -37,10 +39,14 @@ import {
   verifyOtpBody,
 } from "../modules/auth/auth.schema.ts";
 import { addCartItemBody, updateCartItemBody } from "../modules/cart/cart.schema.ts";
-import { submitCommissionClaimBody } from "../modules/shipping-company/shipping-company.schema.ts";
+import {
+  companyPasswordBody,
+  submitCommissionClaimBody,
+} from "../modules/shipping-company/shipping-company.schema.ts";
 import { addressBody, addressPatchBody, closeAccountBody } from "../modules/customer/customer.schema.ts";
 import {
   driverLocationBody,
+  driverPasswordBody,
   failDeliveryBody,
 } from "../modules/driver/driver.schema.ts";
 import { checkoutBody, rateOrderBody } from "../modules/orders/orders.schema.ts";
@@ -51,8 +57,11 @@ import {
   reasonBody,
   shortageBody,
   statusBody,
+  storeJoinRequestBody,
+  storePasswordBody,
   subCategoryBody,
   updateProductBody,
+  updateSubCategoryBody,
   updateVariantBody,
   workingHoursBody,
 } from "../modules/store/store.schema.ts";
@@ -169,11 +178,15 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/orders/{id}/issues", "Orders", "The complaints on one order, with the admin's answer", true);
 
   // Store
-  addEndpoint("get", "/api/v1/store/me", "Store", "Get store profile & live open status", true);
+  addEndpoint("post", "/api/v1/store/join-requests", "Store", "Submit a public store join request (email, addressText, ownerName, ownerPassword optional)", false, storeJoinRequestBody);
+  addEndpoint("get", "/api/v1/store/me", "Store", "Get store profile, live open status & hasDefaultPassword", true);
+  addEndpoint("patch", "/api/v1/store/me/password", "Store", "Change store owner password (does not revoke other sessions; use POST /api/v1/auth/logout-all explicitly)", true, storePasswordBody);
   addEndpoint("patch", "/api/v1/store/status", "Store", "Toggle manual open/closed override", true, statusBody);
   addEndpoint("put", "/api/v1/store/working-hours", "Store", "Configure weekly working hours (Africa/Cairo)", true, workingHoursBody);
   addEndpoint("get", "/api/v1/store/sub-categories", "Store", "List store sub-categories", true);
   addEndpoint("post", "/api/v1/store/sub-categories", "Store", "Create store sub-category", true, subCategoryBody);
+  addEndpoint("patch", "/api/v1/store/sub-categories/{id}", "Store", "Update store sub-category (nameAr, sortOrder, isActive)", true, updateSubCategoryBody);
+  addEndpoint("delete", "/api/v1/store/sub-categories/{id}", "Store", "Delete store sub-category (unlinks products via set null)", true);
   addEndpoint("get", "/api/v1/store/catalog/barcode/{barcode}", "Store", "Lookup barcode across store -> master catalog -> Open Food Facts", true);
   addEndpoint("get", "/api/v1/store/catalog/master", "Store", "Search approved master catalog", true);
   addEndpoint("get", "/api/v1/store/products", "Store", "List store products", true);
@@ -203,12 +216,12 @@ export function buildOpenApiSpec() {
   addEndpoint("get", "/api/v1/driver/profile", "Driver", "Driver profile with photo, birthdate and derived age", true);
   addEndpoint("patch", "/api/v1/driver/profile", "Driver", "Update optional profile fields (birthdate)", true);
   addEndpoint("post", "/api/v1/driver/profile/photo", "Driver", "Upload the driver profile photo", true);
-  addEndpoint("patch", "/api/v1/driver/password", "Driver", "Change the account password", true);
+  addEndpoint("patch", "/api/v1/driver/password", "Driver", "Change the account password (does not revoke the active session)", true, driverPasswordBody);
 
   // Shipping company
   addEndpoint("get", "/api/v1/shipping-company/me", "Shipping company", "Company profile and driver counts", true);
   addEndpoint("patch", "/api/v1/shipping-company/me/address", "Shipping company", "Set or clear the company address", true);
-  addEndpoint("patch", "/api/v1/shipping-company/me/password", "Shipping company", "Change the company's own password", true);
+  addEndpoint("patch", "/api/v1/shipping-company/me/password", "Shipping company", "Change the company's own password (does not revoke other sessions; use POST /api/v1/auth/logout-all explicitly)", true, companyPasswordBody);
   addEndpoint("get", "/api/v1/shipping-company/drivers", "Shipping company", "List the company's drivers", true);
   addEndpoint("post", "/api/v1/shipping-company/drivers", "Shipping company", "Add a driver to the company", true);
   addEndpoint("get", "/api/v1/shipping-company/drivers/{id}", "Shipping company", "One driver: full data, delivered and returned counts", true);
@@ -249,8 +262,14 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/admin/products/{id}/promote-to-master", "Admin", "Promote custom store product to master catalog", true, promoteMasterBody);
   addEndpoint("get", "/api/v1/admin/products/featured", "Admin", "List currently featured products", true);
   addEndpoint("patch", "/api/v1/admin/products/{id}/featured", "Admin", "Toggle featured status, sortOrder or featuredLabel on a product", true, productFeaturedBody);
-  addEndpoint("post", "/api/v1/admin/stores", "Admin", "Create store & owner user", true, createStoreBody);
-  addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store or set commission override", true, updateStoreAdminBody);
+  addEndpoint("post", "/api/v1/admin/stores", "Admin", "Create store & owner user (email, addressText, ownerName, ownerPassword optional)", true, createStoreBody);
+  addEndpoint("get", "/api/v1/admin/store-join-requests", "Admin", "List store join requests (optional status filter)", true);
+  addEndpoint("post", "/api/v1/admin/store-join-requests/{id}/approve", "Admin", "Approve store join request, create store/owner & send best-effort email if present", true, approveStoreJoinRequestBody);
+  addEndpoint("post", "/api/v1/admin/store-join-requests/{id}/reject", "Admin", "Reject store join request with reason & send best-effort email if present", true, rejectStoreJoinRequestBody);
+  addEndpoint("post", "/api/v1/admin/stores/{id}/reset-password", "Admin", "Reset store owner password to default (phone number) without revoking active sessions", true);
+  addEndpoint("post", "/api/v1/admin/shipping-companies/{id}/reset-password", "Admin", "Reset shipping company password to default (phone number) without revoking active sessions", true);
+  addEndpoint("post", "/api/v1/admin/drivers/{id}/reset-password", "Admin", "Reset driver password to default (phone number) without revoking active sessions", true);
+  addEndpoint("patch", "/api/v1/admin/stores/{id}", "Admin", "Approve store, update email or set commission override", true, updateStoreAdminBody);
   addEndpoint("post", "/api/v1/admin/stores/{id}/cover", "Admin", "Upload or replace store cover background image (compressed WebP, max 5MB)", true);
   addEndpoint("delete", "/api/v1/admin/stores/{id}/cover", "Admin", "Remove store cover background image and delete the stored file", true);
   addEndpoint("patch", "/api/v1/admin/products/{id}/commission", "Admin", "Set product commission override", true, productCommissionBody);

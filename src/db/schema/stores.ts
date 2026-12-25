@@ -35,7 +35,8 @@ export const stores = pgTable("stores", {
   logoUrl: text("logo_url"),
   coverUrl: text("cover_url"),
   phone: varchar("phone", { length: 20 }).notNull(),
-  addressText: varchar("address_text", { length: 255 }).notNull(),
+  email: varchar("email", { length: 160 }),
+  addressText: varchar("address_text", { length: 255 }),
   lat: doublePrecision("lat").notNull(),
   lng: doublePrecision("lng").notNull(),
   manualOverride: varchar("manual_override", { length: 20 }).notNull().default("auto"),
@@ -98,4 +99,33 @@ export const storeSubCategories = pgTable("store_sub_categories", {
   nameAr: varchar("name_ar", { length: 120 }).notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
+});
+
+export const storeJoinRequests = pgTable("store_join_requests", {
+  id: serial("id").primaryKey(),
+  categoryId: integer("category_id")
+    .notNull()
+    .references(() => storeCategories.id, { onDelete: "restrict" }),
+  name: varchar("name", { length: 160 }).notNull(),
+  phone: varchar("phone", { length: 20 }).notNull(),
+  email: varchar("email", { length: 160 }),
+  addressText: varchar("address_text", { length: 255 }),
+  lat: doublePrecision("lat").notNull(),
+  lng: doublePrecision("lng").notNull(),
+  ownerName: varchar("owner_name", { length: 120 }),
+  ownerPhone: varchar("owner_phone", { length: 20 }).notNull(),
+  ownerPasswordHash: varchar("owner_password_hash", { length: 255 }),
+  hasDefaultPassword: boolean("has_default_password").notNull().default(true),
+  notes: text("notes"),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  rejectionReason: text("rejection_reason"),
+  reviewedByAdminId: integer("reviewed_by_admin_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  createdStoreId: integer("created_store_id").references(() => stores.id, {
+    onDelete: "set null",
+  }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

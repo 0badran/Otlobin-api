@@ -26,7 +26,7 @@ import {
   verifyRefreshToken,
   verifyRegistrationToken,
 } from "../../services/token.service.ts";
-import { badRequest, conflict, forbidden, unauthorized } from "../../utils/errors.ts";
+import { badRequest, conflict, forbidden, notFound, unauthorized } from "../../utils/errors.ts";
 
 function isUniqueViolation(err: unknown): boolean {
   if (!err || typeof err !== "object") {
@@ -557,4 +557,39 @@ export async function logoutAllSessions(userId: number, currentTokenVersion: num
     .where(eq(users.id, userId));
   await revokeActiveRefreshTokens(db, userId, now);
   disconnectUserSockets(userId);
+}
+
+/**
+ * Resets a staff account password (store_user, shipping_company, or driver) back to its phone
+ * number and sets hasDefaultPassword = true. Active sessions are intentionally kept alive; other
+ * devices are only signed out explicitly via POST /api/v1/auth/logout-all.
+ */
+export async function resetAccountPasswordToDefault(
+  userId: number,
+  expectedRole: UserRole,
+): Promise<{ userId: number; role: UserRole; phone: string; hasDefaultPassword: true }> {
+  const [user] = await db
+    .select({ id: users.id, role: users.role, phone: users.phone })
+    .from(users)
+    .where(and(eq(users.id, userId), eq(users.role, expectedRole)));
+
+  if (!user) {
+    throw notFound("الحساب غير موجود");
+  }
+  if (!user.phone) {
+    throw badRequest("الحساب لا يحتوي على رقم هاتف", "PHONE_REQUIRED");
+  }
+
+  const passwordHash = await bcrypt.hash(user.phone, 10);
+  await db
+    .update(users)
+    .set({ passwordHash, hasDefaultPassword: true, updatedAt: new Date() })
+    .where(eq(users.id, user.id));
+
+  return {
+    userId: user.id,
+    role: expectedRole,
+    phone: user.phone,
+    hasDefaultPassword: true,
+  };
 }

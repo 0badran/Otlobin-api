@@ -7,7 +7,16 @@ import {
   UNIT_TYPES,
 } from "../../config/constants.ts";
 import { forbidden } from "../../utils/errors.ts";
-import { cairoDateSchema, idParamSchema, unitTypeSchema } from "../../utils/validation.ts";
+import {
+  cairoDateSchema,
+  egyptPhoneSchema,
+  emailSchema,
+  idParamSchema,
+  latSchema,
+  lngSchema,
+  passwordSchema,
+  unitTypeSchema,
+} from "../../utils/validation.ts";
 
 export function getStoreId(req: Express.Request): number {
   if (!req.user?.storeId) {
@@ -41,6 +50,41 @@ export const workingHoursBody = z.object({
 export const subCategoryBody = z.object({
   nameAr: z.string().trim().min(1).max(120),
   sortOrder: z.number().int().default(0),
+});
+
+export const updateSubCategoryBody = z
+  .object({
+    nameAr: z.string().trim().min(1).max(120).optional(),
+    sortOrder: z.number().int().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.nameAr !== undefined ||
+      data.sortOrder !== undefined ||
+      data.isActive !== undefined,
+    { message: "Nothing to update" },
+  );
+
+/** Same shape and rules as the driver and shipping company password change. */
+export const storePasswordBody = z.object({
+  currentPassword: z.string().min(1).max(100),
+  newPassword: passwordSchema,
+});
+
+/** Public request submitted by a store owner asking to join the platform. */
+export const storeJoinRequestBody = z.object({
+  categoryId: z.number().int().positive(),
+  name: z.string().trim().min(2).max(160),
+  phone: egyptPhoneSchema,
+  email: emailSchema.optional(),
+  addressText: z.string().trim().min(2).max(255).optional(),
+  lat: latSchema,
+  lng: lngSchema,
+  ownerName: z.string().trim().min(2).max(120).optional(),
+  ownerPhone: egyptPhoneSchema,
+  ownerPassword: passwordSchema.optional(),
+  notes: z.string().trim().max(500).optional(),
 });
 
 export const variantInput = z.object({
