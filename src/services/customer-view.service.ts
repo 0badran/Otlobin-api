@@ -67,7 +67,7 @@ export function customerStopView(stop: OrderStopRow) {
   };
 }
 
-export function customerItemView(item: OrderItemRow) {
+export function customerItemView(item: OrderItemRow, variantCount: number | null = null) {
   return {
     id: item.id,
     orderStopId: item.orderStopId,
@@ -77,6 +77,7 @@ export function customerItemView(item: OrderItemRow) {
     barcodeSnapshot: item.barcodeSnapshot,
     productNameSnapshot: item.productNameSnapshot,
     variantLabelSnapshot: item.variantLabelSnapshot,
+    variantCount,
     unitTypeSnapshot: item.unitTypeSnapshot,
     quantity: item.quantity,
     notes: item.notes,
@@ -125,6 +126,7 @@ function customerStoreGroupView(group: StoreGroupPreview) {
       barcode: item.barcode,
       productName: item.productName,
       variantLabel: item.variantLabel,
+      variantCount: item.variantCount,
       unitType: item.unitType,
       quantity: item.quantity,
       notes: item.notes,

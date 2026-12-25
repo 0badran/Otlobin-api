@@ -340,8 +340,10 @@ async function listFeaturedProducts(limit?: number) {
       : [];
 
   const firstVariantByProd = new Map<number, (typeof variants)[number]>();
+  const variantCountByProd = new Map<number, number>();
   for (const v of variants) {
     if (!firstVariantByProd.has(v.productId)) firstVariantByProd.set(v.productId, v);
+    variantCountByProd.set(v.productId, (variantCountByProd.get(v.productId) ?? 0) + 1);
   }
   const firstImageByProd = new Map<number, string>();
   for (const img of images) {
@@ -360,6 +362,7 @@ async function listFeaturedProducts(limit?: number) {
       imageUrl: firstImageByProd.get(r.product.id) ?? null,
       variantId: v?.id ?? null,
       variantLabel: v?.label ?? null,
+      variantCount: variantCountByProd.get(r.product.id) ?? 0,
       unitType: v?.unitType ?? r.product.unitType,
       pricePiasters: v?.pricePiasters ?? null,
       startingPricePiasters: v ? getVariantNetPrice(v, now) : null,
@@ -579,8 +582,10 @@ catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), as
       : [];
 
   const firstVariantByProd = new Map<number, (typeof variants)[number]>();
+  const variantCountByProd = new Map<number, number>();
   for (const v of variants) {
     if (!firstVariantByProd.has(v.productId)) firstVariantByProd.set(v.productId, v);
+    variantCountByProd.set(v.productId, (variantCountByProd.get(v.productId) ?? 0) + 1);
   }
   const firstImageByProd = new Map<number, string>();
   for (const img of images) {
@@ -599,6 +604,7 @@ catalogRouter.get("/products/search", validate({ query: globalSearchQuery }), as
         categoryId: r.store.categoryId,
         imageUrl: firstImageByProd.get(r.product.id) ?? null,
         variantLabel: v?.label ?? null,
+        variantCount: variantCountByProd.get(r.product.id) ?? 0,
         pricePiasters: v?.pricePiasters ?? null,
         startingPricePiasters: v ? getVariantNetPrice(v, now) : null,
       };

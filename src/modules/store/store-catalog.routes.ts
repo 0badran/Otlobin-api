@@ -14,10 +14,11 @@ import {
   products,
   productVariants,
   stores,
+  storeSubCategories,
 } from "../../db/schema/index.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
-import { saveCompressedImage } from "../../services/image.service.ts";
+import { saveCompressedImage, uploadedFileExists } from "../../services/image.service.ts";
 import { lookupBarcodeOnOpenFoodFacts } from "../../services/openfoodfacts.service.ts";
 import { notifyAdminsMasterProductDraft } from "../../services/notification.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
@@ -61,6 +62,55 @@ function buildCategoryWarning(
     masterCategoryId,
     storeCategoryId,
   };
+}
+
+function normalizeArabicText(text: string): string {
+  return text
+    .trim()
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ")
+    .replace(/^ال(?=\S{2,})/, "");
+}
+
+async function matchStoreSubCategory(
+  storeId: number,
+  categoryLabelsAr: string[],
+): Promise<{ id: number; nameAr: string } | null> {
+  if (categoryLabelsAr.length === 0) return null;
+
+  const subCategories = await db
+    .select({ id: storeSubCategories.id, nameAr: storeSubCategories.nameAr })
+    .from(storeSubCategories)
+    .where(and(eq(storeSubCategories.storeId, storeId), eq(storeSubCategories.isActive, true)))
+    .orderBy(asc(storeSubCategories.sortOrder));
+
+  if (subCategories.length === 0) return null;
+
+  const normalizedSubs = subCategories.map((sub) => ({
+    ...sub,
+    norm: normalizeArabicText(sub.nameAr),
+  }));
+
+  // Most specific Arabic category first.
+  const prioritizedLabels = [...categoryLabelsAr].reverse().map(normalizeArabicText).filter(Boolean);
+
+  for (const normCat of prioritizedLabels) {
+    const exact = normalizedSubs.find((sub) => sub.norm === normCat);
+    if (exact) return { id: exact.id, nameAr: exact.nameAr };
+  }
+
+  for (const normCat of prioritizedLabels) {
+    if (normCat.length < 3) continue;
+    const partial = normalizedSubs.find(
+      (sub) => sub.norm.length >= 3 && (sub.norm.includes(normCat) || normCat.includes(sub.norm)),
+    );
+    if (partial) return { id: partial.id, nameAr: partial.nameAr };
+  }
+
+  return null;
 }
 
 // Route 1: Scan Barcode -> Store product -> Master catalog -> Open Food Facts
@@ -112,14 +162,37 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
     return;
   }
 
+  const matchedSubCategory = await matchStoreSubCategory(storeId, offMatch.categoryLabelsAr);
+
+  // Open Food Facts can return a product with photo/category/brand (or only a non-Arabic name).
+  // Do not create a master draft without an Arabic name; return the partial data so the store can prefill a custom product.
+  if (!offMatch.nameAr) {
+    res.json({
+      source: "not_found",
+      barcode,
+      message: "Barcode found without an Arabic product name; proceed with custom product creation",
+      partialMatch: {
+        imageUrl: offMatch.localImageUrl,
+        description: offMatch.descriptionAr,
+        categoryLabel: offMatch.categoryLabel,
+        suggestedSubCategoryId: matchedSubCategory?.id ?? null,
+        suggestedSubCategory: matchedSubCategory,
+        brand: offMatch.brand,
+        suggestedVariantLabel: offMatch.quantityLabel,
+      },
+    });
+    return;
+  }
+
   const [createdDraft] = await db
     .insert(masterProducts)
     .values({
       categoryId: store.categoryId,
       barcode,
-      nameAr: offMatch.nameAr ?? offMatch.nameEn ?? barcode,
-      nameEn: offMatch.nameEn,
+      nameAr: offMatch.nameAr,
+      nameEn: null,
       brand: offMatch.brand,
+      description: offMatch.descriptionAr,
       unitType: UNIT_TYPES.PACK,
       imageUrl: offMatch.localImageUrl,
       source: MASTER_PRODUCT_SOURCES.OPEN_FOOD_FACTS,
@@ -149,6 +222,9 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
     source: "open_food_facts",
     masterProduct: draft,
     suggestedVariantLabel: offMatch.quantityLabel ?? "قطعة",
+    categoryLabel: offMatch.categoryLabel,
+    suggestedSubCategoryId: matchedSubCategory?.id ?? null,
+    suggestedSubCategory: matchedSubCategory,
     canLink: false,
     categoryWarning: null,
   });
@@ -221,9 +297,18 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
   if (!store) throw notFound("Store not found");
 
+  let validatedExistingImageUrl: string | null = null;
+  if (!body.masterProductId && body.existingImageUrl) {
+    const exists = await uploadedFileExists(body.existingImageUrl);
+    if (!exists) {
+      throw badRequest("Existing product image not found", "IMAGE_NOT_FOUND");
+    }
+    validatedExistingImageUrl = body.existingImageUrl;
+  }
+
   const result = await db.transaction(async (tx) => {
     let resolvedName = body.name;
-    let resolvedBarcode = body.barcode ?? null;
+    let resolvedBarcode = body.barcode || null;
     let masterImageUrl: string | null = null;
     let masterCategoryId: number | null = null;
 
@@ -241,9 +326,42 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
         );
       }
       resolvedName = master.nameAr;
-      resolvedBarcode = master.barcode ?? resolvedBarcode;
+      resolvedBarcode = master.barcode || resolvedBarcode;
       masterImageUrl = master.imageUrl;
       masterCategoryId = master.categoryId;
+    }
+
+    if (resolvedBarcode) {
+      const [existingByBarcode] = await tx
+        .select()
+        .from(products)
+        .where(
+          and(
+            eq(products.storeId, storeId),
+            eq(products.barcode, resolvedBarcode),
+            eq(products.isArchived, false),
+          ),
+        );
+
+      if (existingByBarcode) {
+        const existingVariants = await tx
+          .select()
+          .from(productVariants)
+          .where(
+            and(
+              eq(productVariants.productId, existingByBarcode.id),
+              eq(productVariants.isArchived, false),
+            ),
+          );
+        throw conflict(
+          "يوجد منتج بنفس الباركود بالفعل في متجرك",
+          "PRODUCT_BARCODE_ALREADY_EXISTS",
+          {
+            product: stripProductCommission(existingByBarcode),
+            variants: existingVariants,
+          },
+        );
+      }
     }
 
     const [created] = await tx
@@ -279,10 +397,11 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
       )
       .returning();
 
-    if (masterImageUrl) {
+    const initialImageUrl = masterImageUrl ?? validatedExistingImageUrl;
+    if (initialImageUrl) {
       await tx.insert(productImages).values({
         productId: created.id,
-        imageUrl: masterImageUrl,
+        imageUrl: initialImageUrl,
         sortOrder: 0,
       });
     }

@@ -100,6 +100,8 @@ export const variantInput = z.object({
   masterVariantId: z.number().int().positive().nullable().optional(),
 });
 
+const EXISTING_PRODUCT_IMAGE_URL_RE = /^\/uploads\/products\/[a-zA-Z0-9_-]+\.webp$/;
+
 export const createProductBody = z.object({
   masterProductId: z.number().int().positive().nullable().optional(),
   subCategoryId: z.number().int().positive().nullable().optional(),
@@ -107,6 +109,12 @@ export const createProductBody = z.object({
   description: z.string().trim().max(1000).nullable().optional(),
   unitType: unitTypeSchema.default(UNIT_TYPES.PIECE),
   barcode: z.string().trim().max(64).nullable().optional(),
+  existingImageUrl: z
+    .string()
+    .trim()
+    .regex(EXISTING_PRODUCT_IMAGE_URL_RE, "Invalid existing product image URL")
+    .nullable()
+    .optional(),
   isAvailable: z.boolean().default(true),
   maxQtyPerOrder: z.number().int().positive().nullable().optional(),
   variants: z.array(variantInput).min(1),

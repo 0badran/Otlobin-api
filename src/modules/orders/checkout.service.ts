@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   PARENT_ORDER_STATUSES,
   STOP_CANCEL_REASONS,
@@ -18,6 +18,7 @@ import {
   orderStatusHistory,
   orderStops,
   parentOrders,
+  productVariants,
   stores,
   users,
 } from "../../db/schema/index.ts";
@@ -392,6 +393,31 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       : Promise.resolve(null),
   ]);
 
+  const orderProductIds = [
+    ...new Set(items.map((i) => i.productId).filter((id): id is number => id !== null)),
+  ];
+  const variantCountRows =
+    orderProductIds.length > 0
+      ? await db
+          .select({
+            productId: productVariants.productId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(productVariants)
+          .where(
+            and(
+              inArray(productVariants.productId, orderProductIds),
+              eq(productVariants.isArchived, false),
+            ),
+          )
+          .groupBy(productVariants.productId)
+      : [];
+
+  const variantCountByProduct = new Map<number, number>();
+  for (const vc of variantCountRows) {
+    variantCountByProduct.set(vc.productId, vc.count);
+  }
+
   const terminal = isTerminalTrackingStatus(order.status);
 
   return {
@@ -412,7 +438,11 @@ export async function getCustomerOrderDetail(customerId: number, orderId: number
       ...customerStopView(s.stop),
       storeName: s.storeName,
       categoryId: s.categoryId,
-      items: items.filter((i) => i.orderStopId === s.stop.id).map(customerItemView),
+      items: items
+        .filter((i) => i.orderStopId === s.stop.id)
+        .map((i) =>
+          customerItemView(i, i.productId !== null ? (variantCountByProduct.get(i.productId) ?? null) : null),
+        ),
     })),
   };
 }

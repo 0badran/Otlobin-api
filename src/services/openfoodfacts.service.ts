@@ -1,12 +1,109 @@
 import { env } from "../config/env.ts";
-import { saveCompressedImage } from "./image.service.ts";
+import { saveCompressedImage, uploadedFileExists } from "./image.service.ts";
+
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+const UNTRANSLATED_TAG_RE = /^[a-z]{2,3}:/i;
+const QUANTITY_UNIT_RE = /^(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)$/;
+
+const UNIT_TO_AR: Record<string, string> = {
+  ml: "مل",
+  l: "لتر",
+  cl: "سل",
+  g: "جم",
+  gr: "جم",
+  kg: "كجم",
+  mg: "مجم",
+  pcs: "قطعة",
+  pc: "قطعة",
+  piece: "قطعة",
+  pieces: "قطع",
+};
+
+function pickArabicText(value: string | undefined | null): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed || !ARABIC_CHAR_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function extractArabicCategories(
+  tagsAr: string[] | undefined,
+  rawCategories: string | undefined,
+): string[] {
+  const fromTags = (tagsAr ?? [])
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !UNTRANSLATED_TAG_RE.test(t) && ARABIC_CHAR_RE.test(t));
+
+  if (fromTags.length > 0) {
+    return [...new Set(fromTags)];
+  }
+
+  const fromRaw = (rawCategories ?? "")
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !UNTRANSLATED_TAG_RE.test(t) && ARABIC_CHAR_RE.test(t));
+
+  return [...new Set(fromRaw)];
+}
+
+function extractArabicBrand(
+  brandsTagsAr: string[] | undefined,
+  rawBrands: string | undefined,
+): string | null {
+  for (const tag of brandsTagsAr ?? []) {
+    const trimmed = tag.trim();
+    if (trimmed && !UNTRANSLATED_TAG_RE.test(trimmed) && ARABIC_CHAR_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+
+  for (const part of (rawBrands ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed && ARABIC_CHAR_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+
+  return null;
+}
+
+function extractArabicQuantity(
+  rawQuantity: string | undefined,
+  productQuantity: number | string | undefined,
+  productQuantityUnit: string | undefined,
+): string | null {
+  const trimmed = rawQuantity?.trim();
+  if (trimmed) {
+    if (ARABIC_CHAR_RE.test(trimmed)) {
+      return trimmed;
+    }
+    const match = QUANTITY_UNIT_RE.exec(trimmed);
+    if (match) {
+      const arUnit = UNIT_TO_AR[match[2].toLowerCase()];
+      if (arUnit) {
+        return `${match[1]} ${arUnit}`;
+      }
+    }
+  }
+
+  if (productQuantity !== undefined && productQuantity !== null && productQuantityUnit) {
+    const numStr = String(productQuantity).trim();
+    const arUnit = UNIT_TO_AR[productQuantityUnit.trim().toLowerCase()];
+    if (numStr && arUnit) {
+      return `${numStr} ${arUnit}`;
+    }
+  }
+
+  return null;
+}
 
 export interface OpenFoodFactsProductMatch {
   barcode: string;
   nameAr: string | null;
-  nameEn: string | null;
+  descriptionAr: string | null;
   brand: string | null;
   quantityLabel: string | null;
+  categoryLabel: string | null;
+  categoryLabelsAr: string[];
   localImageUrl: string | null;
 }
 
@@ -14,26 +111,48 @@ interface OffApiResponse {
   status?: number;
   product?: {
     product_name_ar?: string;
+    abbreviated_product_name_ar?: string;
+    generic_name_ar?: string;
     product_name?: string;
-    product_name_en?: string;
     brands?: string;
+    brands_tags_ar?: string[];
     quantity?: string;
+    product_quantity?: number | string;
+    product_quantity_unit?: string;
+    categories?: string;
+    categories_tags_ar?: string[];
     image_front_url?: string;
     image_url?: string;
   };
 }
 
 /**
- * Fetches product details from Open Food Facts with strict 3.5s timeout and custom User-Agent.
+ * Fetches Arabic product details from Open Food Facts with strict 3.5s timeout and custom User-Agent.
  * Downloads and compresses any remote product image locally via sharp into UPLOAD_DIR.
  */
 export async function lookupBarcodeOnOpenFoodFacts(
   barcode: string,
 ): Promise<OpenFoodFactsProductMatch | null> {
   try {
+    const fields = [
+      "product_name_ar",
+      "abbreviated_product_name_ar",
+      "generic_name_ar",
+      "product_name",
+      "brands",
+      "brands_tags_ar",
+      "quantity",
+      "product_quantity",
+      "product_quantity_unit",
+      "categories",
+      "categories_tags_ar",
+      "image_front_url",
+      "image_url",
+    ].join(",");
+
     const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
       barcode,
-    )}.json?fields=product_name_ar,product_name,product_name_en,brands,quantity,image_front_url,image_url`;
+    )}.json?lc=ar&fields=${fields}`;
 
     const response = await fetch(url, {
       headers: {
@@ -52,40 +171,88 @@ export async function lookupBarcodeOnOpenFoodFacts(
       return null;
     }
 
-    const nameAr = data.product.product_name_ar?.trim() || data.product.product_name?.trim() || null;
-    const nameEn = data.product.product_name_en?.trim() || data.product.product_name?.trim() || null;
-    const brand = data.product.brands?.split(",")[0]?.trim() || null;
-    const quantityLabel = data.product.quantity?.trim() || null;
+    const nameAr =
+      pickArabicText(data.product.product_name_ar) ??
+      pickArabicText(data.product.abbreviated_product_name_ar) ??
+      pickArabicText(data.product.generic_name_ar) ??
+      pickArabicText(data.product.product_name);
 
-    if (!nameAr && !nameEn) {
+    const genericAr = pickArabicText(data.product.generic_name_ar);
+    const descriptionAr = genericAr && genericAr !== nameAr ? genericAr : null;
+
+    const brand = extractArabicBrand(data.product.brands_tags_ar, data.product.brands);
+    const quantityLabel = extractArabicQuantity(
+      data.product.quantity,
+      data.product.product_quantity,
+      data.product.product_quantity_unit,
+    );
+    const categoryLabelsAr = extractArabicCategories(
+      data.product.categories_tags_ar,
+      data.product.categories,
+    );
+    const categoryLabel = categoryLabelsAr.at(-1) ?? null;
+    const remoteImage = data.product.image_front_url || data.product.image_url;
+
+    if (
+      !nameAr &&
+      !descriptionAr &&
+      !brand &&
+      !quantityLabel &&
+      !categoryLabel &&
+      !remoteImage
+    ) {
       return null;
     }
 
     let localImageUrl: string | null = null;
-    const remoteImage = data.product.image_front_url || data.product.image_url;
     if (remoteImage) {
-      try {
-        const imgRes = await fetch(remoteImage, {
-          headers: { "User-Agent": env.OPENFOODFACTS_USER_AGENT },
-          signal: AbortSignal.timeout(3500),
-        });
-        if (imgRes.ok) {
-          const arrayBuf = await imgRes.arrayBuffer();
-          if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= 5 * 1024 * 1024) {
-            localImageUrl = await saveCompressedImage(Buffer.from(arrayBuf), "products");
+      const sanitizedBarcode = barcode.replace(/[^a-zA-Z0-9_-]/g, "");
+      const fixedBaseName = sanitizedBarcode ? `off-${sanitizedBarcode}` : undefined;
+      const cachedPublicUrl = fixedBaseName ? `/uploads/products/${fixedBaseName}.webp` : null;
+
+      if (cachedPublicUrl && (await uploadedFileExists(cachedPublicUrl))) {
+        localImageUrl = cachedPublicUrl;
+      } else {
+        try {
+          const imgRes = await fetch(remoteImage, {
+            headers: { "User-Agent": env.OPENFOODFACTS_USER_AGENT },
+            signal: AbortSignal.timeout(3500),
+          });
+          if (imgRes.ok) {
+            const arrayBuf = await imgRes.arrayBuffer();
+            if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= 5 * 1024 * 1024) {
+              localImageUrl = await saveCompressedImage(
+                Buffer.from(arrayBuf),
+                "products",
+                fixedBaseName ? { fixedBaseName } : undefined,
+              );
+            }
           }
+        } catch {
+          // Proceed without image if remote image download times out or fails.
         }
-      } catch {
-        // Proceed without image if remote image download times out or fails.
       }
+    }
+
+    if (
+      !nameAr &&
+      !descriptionAr &&
+      !brand &&
+      !quantityLabel &&
+      !categoryLabel &&
+      !localImageUrl
+    ) {
+      return null;
     }
 
     return {
       barcode,
       nameAr,
-      nameEn,
+      descriptionAr,
       brand,
       quantityLabel,
+      categoryLabel,
+      categoryLabelsAr,
       localImageUrl,
     };
   } catch {

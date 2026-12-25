@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
+import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { and, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -12,7 +12,6 @@ import {
 } from "../../config/constants.ts";
 import { db } from "../../db/index.ts";
 import {
-  driverProfiles,
   orderIssues,
   orderStops,
   parentOrders,
@@ -22,23 +21,12 @@ import {
   storeJoinRequests,
   stores,
   storeUsers,
-  users,
+  users
 } from "../../db/schema/index.ts";
 import { requireRoles } from "../../middlewares/auth.middleware.ts";
 import { imageUpload } from "../../middlewares/upload.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { disconnectUserSockets } from "../../realtime/socket.ts";
-import { sendStoreJoinDecisionEmail } from "../../services/email.service.ts";
-import { deleteUploadedFile, saveCompressedImage } from "../../services/image.service.ts";
-import { emitAndPushToUser, notifyDriverAssigned } from "../../services/notification.service.ts";
-import { listStoreReliability } from "../../services/store-reliability.service.ts";
-import { orderAreaLabel } from "../../utils/order-area.ts";
-import {
-  listReturnedStops,
-  revokePendingStopPickupOtps,
-} from "../../services/order-lifecycle.service.ts";
-import { resetAccountPasswordToDefault, revokeActiveRefreshTokens } from "../auth/auth.service.ts";
-import { createShippingCompanyBody } from "../shipping-company/shipping-company.schema.ts";
 import {
   acceptCommissionClaim,
   getClaimDetail,
@@ -46,8 +34,20 @@ import {
   listClaims,
   rejectCommissionClaim,
 } from "../../services/commission-claims.service.ts";
-import { badRequest, conflict, notFound } from "../../utils/errors.ts";
+import { sendStoreJoinDecisionEmail } from "../../services/email.service.ts";
+import { deleteUploadedFile, saveCompressedImage } from "../../services/image.service.ts";
+import { notifyDriverAssigned } from "../../services/notification.service.ts";
 import {
+  listReturnedStops,
+  revokePendingStopPickupOtps,
+} from "../../services/order-lifecycle.service.ts";
+import { listStoreReliability } from "../../services/store-reliability.service.ts";
+import { badRequest, conflict, notFound } from "../../utils/errors.ts";
+import { orderAreaLabel } from "../../utils/order-area.ts";
+import { resetAccountPasswordToDefault, revokeActiveRefreshTokens } from "../auth/auth.service.ts";
+import { createShippingCompanyBody } from "../shipping-company/shipping-company.schema.ts";
+import {
+  adminClaimListQuery,
   adminIdParam,
   adminOrdersQuerySchema,
   approveStoreJoinRequestBody,
@@ -56,7 +56,6 @@ import {
   createStoreBody,
   productCommissionBody,
   reassignDriverBody,
-  adminClaimListQuery,
   rejectClaimBody,
   rejectStoreJoinRequestBody,
   returnsQuerySchema,

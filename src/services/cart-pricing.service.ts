@@ -84,6 +84,7 @@ export interface StoreGroupPreview {
     barcode: string | null;
     productName: string;
     variantLabel: string;
+    variantCount: number;
     unitType: string;
     quantity: number;
     notes: string | null;
@@ -169,13 +170,33 @@ export async function buildCartPreview(
     now,
   );
 
-  const imagesRows =
+  const [imagesRows, variantCountRows] =
     productIds.length > 0
-      ? await executor
-          .select()
-          .from(productImages)
-          .where(inArray(productImages.productId, productIds))
-      : [];
+      ? await Promise.all([
+          executor
+            .select()
+            .from(productImages)
+            .where(inArray(productImages.productId, productIds)),
+          executor
+            .select({
+              productId: productVariants.productId,
+              count: sql<number>`count(*)::int`,
+            })
+            .from(productVariants)
+            .where(
+              and(
+                inArray(productVariants.productId, productIds),
+                eq(productVariants.isArchived, false),
+              ),
+            )
+            .groupBy(productVariants.productId),
+        ])
+      : [[], []];
+
+  const variantCountByProduct = new Map<number, number>();
+  for (const vc of variantCountRows) {
+    variantCountByProduct.set(vc.productId, vc.count);
+  }
 
   const firstImageByProduct = new Map<number, string>();
   for (const img of imagesRows.sort((a, b) => a.sortOrder - b.sortOrder)) {
@@ -231,6 +252,7 @@ export async function buildCartPreview(
       barcode: row.product.barcode,
       productName: row.product.name,
       variantLabel: row.variant.label,
+      variantCount: variantCountByProduct.get(row.product.id) ?? 1,
       unitType: row.variant.unitType,
       quantity: row.cartItem.quantity,
       notes: row.cartItem.notes,
