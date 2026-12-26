@@ -5,10 +5,13 @@ import {
   idParamSchema,
   latSchema,
   lngSchema,
+  numericInput,
+  otpCodeSchema,
+  positiveIntIdSchema,
 } from "../../utils/validation.ts";
 
 export const addressBody = z.object({
-  areaId: z.number().int().positive(),
+  areaId: positiveIntIdSchema,
   label: z.string().trim().min(1).max(60),
   street: z.string().trim().min(2).max(255),
   building: z.string().trim().max(60).optional(),
@@ -28,14 +31,14 @@ export const customerIdParam = idParamSchema();
 
 export const listStoresQuery = z
   .object({
-    categoryId: z.coerce.number().int().positive().optional(),
+    categoryId: positiveIntIdSchema.optional(),
     search: z.string().trim().optional(),
     openOnly: z
       .enum(["true", "false"])
       .optional()
       .transform((v) => v === "true"),
-    lat: z.coerce.number().min(-90).max(90).optional(),
-    lng: z.coerce.number().min(-180).max(180).optional(),
+    lat: latSchema.optional(),
+    lng: lngSchema.optional(),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
     message: "يجب إرسال خط العرض وخط الطول معاً",
@@ -44,10 +47,10 @@ export const listStoresQuery = z
 
 export const homeQuery = z
   .object({
-    lat: z.coerce.number().min(-90).max(90).optional(),
-    lng: z.coerce.number().min(-180).max(180).optional(),
-    storesLimit: z.coerce.number().int().min(1).max(50).default(10),
-    featuredLimit: z.coerce.number().int().min(1).max(50).default(10),
+    lat: latSchema.optional(),
+    lng: lngSchema.optional(),
+    storesLimit: numericInput(z.coerce.number().int().min(1).max(50)).default(10),
+    featuredLimit: numericInput(z.coerce.number().int().min(1).max(50)).default(10),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
     message: "يجب إرسال خط العرض وخط الطول معاً",
@@ -56,8 +59,8 @@ export const homeQuery = z
 
 export const optionalCoordsQuery = z
   .object({
-    lat: z.coerce.number().min(-90).max(90).optional(),
-    lng: z.coerce.number().min(-180).max(180).optional(),
+    lat: latSchema.optional(),
+    lng: lngSchema.optional(),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
     message: "يجب إرسال خط العرض وخط الطول معاً",
@@ -66,10 +69,10 @@ export const optionalCoordsQuery = z
 
 export const storeProductsQuery = z
   .object({
-    subCategoryId: z.coerce.number().int().positive().optional(),
+    subCategoryId: positiveIntIdSchema.optional(),
     search: z.string().trim().optional(),
-    lat: z.coerce.number().min(-90).max(90).optional(),
-    lng: z.coerce.number().min(-180).max(180).optional(),
+    lat: latSchema.optional(),
+    lng: lngSchema.optional(),
   })
   .refine((d) => (d.lat === undefined) === (d.lng === undefined), {
     message: "يجب إرسال خط العرض وخط الطول معاً",
@@ -78,7 +81,7 @@ export const storeProductsQuery = z
 
 export const globalSearchQuery = z.object({
   q: z.string().trim().min(1),
-  categoryId: z.coerce.number().int().positive().optional(),
+  categoryId: positiveIntIdSchema.optional(),
 });
 
 export const customerProfilePatchBody = z.object({
@@ -91,7 +94,7 @@ export const emailChangeRequestBody = z.object({
 
 export const emailChangeVerifyBody = z.object({
   email: emailSchema,
-  code: z.string().trim().regex(/^\d{6}$/, "يجب أن يتكون الرمز من 6 أرقام"),
+  code: otpCodeSchema(6, "يجب أن يتكون الرمز من 6 أرقام"),
 });
 
 export const closeAccountBody = z.object({

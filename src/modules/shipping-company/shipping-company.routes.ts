@@ -109,7 +109,6 @@ shippingCompanyRoutes.patch(
     const address = await updateCompanyAddress(req.user!.id, body);
     res.json({
       address: {
-        governorate: address.governorate,
         city: address.city,
         addressText: address.addressText,
         lat: address.lat,

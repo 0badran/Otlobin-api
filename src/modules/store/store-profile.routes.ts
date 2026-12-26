@@ -236,10 +236,10 @@ storeProfileRouter.get("/sub-categories", async (req, res) => {
 
 storeProfileRouter.post("/sub-categories", validate({ body: subCategoryBody }), async (req, res) => {
   const storeId = getStoreId(req);
-  const { nameAr, sortOrder } = req.body as z.infer<typeof subCategoryBody>;
+  const { name, sortOrder } = req.body as z.infer<typeof subCategoryBody>;
   const [created] = await db
     .insert(storeSubCategories)
-    .values({ storeId, nameAr, sortOrder })
+    .values({ storeId, name, sortOrder })
     .returning();
   res.status(201).json({ subCategory: created });
 });

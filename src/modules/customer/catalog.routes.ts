@@ -17,6 +17,7 @@ import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { haversineDistanceMeters } from "../../services/geo.service.ts";
 import { computeEstimatedDeliveryMinutes, getVariantNetPrice } from "../../services/pricing.service.ts";
+import { checkServiceCoverage } from "../../services/service-area.service.ts";
 import {
   computeHeaderDeliveryTime,
   getRoadDistancesFromOrigin,
@@ -56,8 +57,7 @@ async function listActiveCategories() {
     .select({
       id: storeCategories.id,
       slug: storeCategories.slug,
-      nameAr: storeCategories.nameAr,
-      nameEn: storeCategories.nameEn,
+      name: storeCategories.name,
       iconUrl: storeCategories.iconUrl,
       allowMultiStop: storeCategories.allowMultiStop,
       sortOrder: storeCategories.sortOrder,
@@ -194,7 +194,7 @@ async function listCustomerStores(options: {
     coverUrl: string | null;
     addressText: string | null;
     categoryId: number;
-    categoryNameAr: string;
+    categoryName: string;
     isOpen: boolean;
     closesAt: string | null;
     opensAt: string | null;
@@ -230,7 +230,7 @@ async function listCustomerStores(options: {
       coverUrl: c.store.coverUrl,
       addressText: c.store.addressText,
       categoryId: c.category.id,
-      categoryNameAr: c.category.nameAr,
+      categoryName: c.category.name,
       isOpen: c.isOpen,
       closesAt: c.closesAt,
       opensAt: c.opensAt,
@@ -261,7 +261,7 @@ async function listCustomerStores(options: {
       coverUrl: c.store.coverUrl,
       addressText: c.store.addressText,
       categoryId: c.category.id,
-      categoryNameAr: c.category.nameAr,
+      categoryName: c.category.name,
       isOpen: c.isOpen,
       closesAt: c.closesAt,
       opensAt: c.opensAt,
@@ -387,6 +387,9 @@ catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
   const settings = await getPlatformSettingsRow();
   const customerCoords =
     query.lat !== undefined && query.lng !== undefined ? { lat: query.lat, lng: query.lng } : null;
+  const serviceCoverage = customerCoords
+    ? checkServiceCoverage(customerCoords.lat, customerCoords.lng)
+    : null;
 
   const [bannerRows, categories, nearbyStores, featuredProducts, deliveryTime] = await Promise.all([
     listActiveBanners(),
@@ -407,6 +410,7 @@ catalogRouter.get("/home", validate({ query: homeQuery }), async (req, res) => {
     nearbyStores,
     featuredProducts,
     deliveryTime,
+    serviceCoverage,
   });
 });
 
@@ -737,7 +741,7 @@ catalogRouter.get(
         logoUrl: row.store.logoUrl,
         coverUrl: row.store.coverUrl,
         categoryId: row.category.id,
-        categoryNameAr: row.category.nameAr,
+        categoryName: row.category.name,
         phone: row.store.phone,
         addressText: row.store.addressText,
         isOpen: hoursSummary.isOpen,

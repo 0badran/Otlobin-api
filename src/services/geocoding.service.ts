@@ -1,8 +1,6 @@
-import { EGYPT_GOVERNORATES, type EgyptGovernorateCode } from "../config/constants.ts";
 import { env } from "../config/env.ts";
 
 export interface ReverseGeocodeResult {
-  governorate: EgyptGovernorateCode | null;
   city: string | null;
   addressText: string | null;
 }
@@ -35,43 +33,6 @@ const MIN_REQUEST_INTERVAL_MS = 1100;
 const cache = new Map<string, { value: ReverseGeocodeResult; expiresAt: number }>();
 let lastRequestAt = 0;
 
-/** Lowercase, strip punctuation and Arabic diacritics, fold alef/ya/ta-marbuta variants. */
-function normalizeName(input: string): string {
-  return input
-    .normalize("NFKD")
-    .replace(/[\u064B-\u0652\u0670\u0640]/g, "")
-    .toLowerCase()
-    .replace(/[أإآٱ]/g, "ا")
-    .replace(/ى/g, "ي")
-    .replace(/ة/g, "ه")
-    .replace(/[^a-z\u0621-\u064a]+/g, "");
-}
-
-const GOVERNORATE_BY_NAME = new Map<string, EgyptGovernorateCode>();
-for (const governorate of EGYPT_GOVERNORATES) {
-  for (const name of [governorate.nameEn, governorate.nameAr, ...governorate.aliases]) {
-    GOVERNORATE_BY_NAME.set(normalizeName(name), governorate.code);
-  }
-}
-
-const GOVERNORATE_AFFIXES = ["محافظه", "governorateof", "governorate"];
-
-function matchGovernorate(raw: string | undefined): EgyptGovernorateCode | null {
-  if (!raw) {
-    return null;
-  }
-  let key = normalizeName(raw);
-  for (const affix of GOVERNORATE_AFFIXES) {
-    if (key.startsWith(affix)) {
-      key = key.slice(affix.length);
-    }
-    if (key.endsWith(affix)) {
-      key = key.slice(0, -affix.length);
-    }
-  }
-  return GOVERNORATE_BY_NAME.get(key) ?? null;
-}
-
 function firstNonEmpty(...values: (string | undefined)[]): string | null {
   for (const value of values) {
     const trimmed = value?.trim();
@@ -83,8 +44,8 @@ function firstNonEmpty(...values: (string | undefined)[]): string | null {
 }
 
 /**
- * Turn device coordinates into the three fields the company form shows. Returns null when the
- * geocoder is unreachable or has nothing for the point, so the form simply stays manual.
+ * Turn device coordinates into city and address text. Returns null when the geocoder is
+ * unreachable or has nothing for the point, so the form stays manual.
  */
 export async function reverseGeocode(
   lat: number,
@@ -109,7 +70,7 @@ export async function reverseGeocode(
     url.searchParams.set("lon", lng.toFixed(6));
     url.searchParams.set("zoom", "18");
     url.searchParams.set("addressdetails", "1");
-    url.searchParams.set("accept-language", "ar,en");
+    url.searchParams.set("accept-language", "ar");
 
     const response = await fetch(url, {
       headers: {
@@ -128,10 +89,6 @@ export async function reverseGeocode(
     }
 
     const address = data.address;
-    const governorate =
-      matchGovernorate(address.state) ??
-      matchGovernorate(address.region) ??
-      matchGovernorate(address.county);
     const city = firstNonEmpty(
       address.city,
       address.town,
@@ -152,7 +109,6 @@ export async function reverseGeocode(
     ).slice(0, 255);
 
     const value: ReverseGeocodeResult = {
-      governorate,
       city,
       addressText: addressText || null,
     };

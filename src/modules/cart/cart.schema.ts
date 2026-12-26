@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { itemNotesSchema, itemQuantitySchema } from "../../utils/validation.ts";
+import { itemNotesSchema, itemQuantitySchema, positiveIntIdSchema } from "../../utils/validation.ts";
 
 export const getCartQuery = z.object({
-  addressId: z.coerce.number().int().positive().optional(),
+  addressId: positiveIntIdSchema.optional(),
 });
 
 export const addCartItemBody = z.object({
-  variantId: z.number().int().positive(),
+  variantId: positiveIntIdSchema,
   quantity: itemQuantitySchema,
   notes: itemNotesSchema,
 });
@@ -17,5 +17,5 @@ export const updateCartItemBody = z.object({
 });
 
 export const cartItemIdParam = z.object({
-  itemId: z.coerce.number().int().positive(),
+  itemId: positiveIntIdSchema,
 });

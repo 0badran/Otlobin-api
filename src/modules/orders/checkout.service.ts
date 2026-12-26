@@ -235,9 +235,9 @@ export async function checkoutCustomerOrder(
           deliveryAreaId: addrRow.area.id,
           addressSnapshot: {
             areaId: addrRow.area.id,
-            areaNameAr: addrRow.area.nameAr,
+            areaName: addrRow.area.name,
             zoneId: addrRow.zone.id,
-            zoneNameAr: addrRow.zone.nameAr,
+            zoneName: addrRow.zone.name,
             label: addrRow.address.label,
             street: addrRow.address.street,
             building: addrRow.address.building,

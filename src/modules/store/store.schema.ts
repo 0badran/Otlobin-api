@@ -8,13 +8,18 @@ import {
 } from "../../config/constants.ts";
 import { forbidden } from "../../utils/errors.ts";
 import {
+  barcodeSchema,
   cairoDateSchema,
   egyptPhoneSchema,
   emailSchema,
   idParamSchema,
   latSchema,
   lngSchema,
+  numericInput,
+  otpCodeSchema,
   passwordSchema,
+  positiveIntIdSchema,
+  timeSlotSchema,
   unitTypeSchema,
 } from "../../utils/validation.ts";
 
@@ -37,9 +42,9 @@ export const workingHoursBody = z.object({
   hours: z
     .array(
       z.object({
-        dayOfWeek: z.number().int().min(0).max(6),
-        openTime: z.string().regex(/^\d{2}:\d{2}$/),
-        closeTime: z.string().regex(/^\d{2}:\d{2}$/),
+        dayOfWeek: numericInput(z.coerce.number().int().min(0).max(6)),
+        openTime: timeSlotSchema,
+        closeTime: timeSlotSchema,
         isClosedDay: z.boolean().default(false),
       }),
     )
@@ -48,19 +53,19 @@ export const workingHoursBody = z.object({
 });
 
 export const subCategoryBody = z.object({
-  nameAr: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(120),
   sortOrder: z.number().int().default(0),
 });
 
 export const updateSubCategoryBody = z
   .object({
-    nameAr: z.string().trim().min(1).max(120).optional(),
+    name: z.string().trim().min(1).max(120).optional(),
     sortOrder: z.number().int().optional(),
     isActive: z.boolean().optional(),
   })
   .refine(
     (data) =>
-      data.nameAr !== undefined ||
+      data.name !== undefined ||
       data.sortOrder !== undefined ||
       data.isActive !== undefined,
     { message: "Nothing to update" },
@@ -108,7 +113,7 @@ export const createProductBody = z.object({
   name: z.string().trim().min(2).max(200),
   description: z.string().trim().max(1000).nullable().optional(),
   unitType: unitTypeSchema.default(UNIT_TYPES.PIECE),
-  barcode: z.string().trim().max(64).nullable().optional(),
+  barcode: barcodeSchema.nullable().optional(),
   existingImageUrl: z
     .string()
     .trim()
@@ -132,14 +137,14 @@ export const updateVariantBody = variantInput.partial();
 
 export const masterSearchQuery = z.object({
   q: z.string().trim().optional(),
-  categoryId: z.coerce.number().int().positive().optional(),
+  categoryId: positiveIntIdSchema.optional(),
 });
 
 export const storeIdParam = idParamSchema();
-export const stopIdParam = z.object({ stopId: z.coerce.number().int().positive() });
+export const stopIdParam = z.object({ stopId: positiveIntIdSchema });
 
 export const otpBody = z.object({
-  code: z.string().trim().regex(/^\d{4}$/, "Code must be 4 digits"),
+  code: otpCodeSchema(4, "يجب أن يتكون الرمز من 4 أرقام"),
 });
 
 /**
@@ -175,7 +180,7 @@ export const storeReturnsQuerySchema = z
   .object({
     from: cairoDateSchema.optional(),
     to: cairoDateSchema.optional(),
-    driverId: z.coerce.number().int().positive().optional(),
+    driverId: positiveIntIdSchema.optional(),
     reason: z
       .enum([
         DELIVERY_FAILURE_REASONS.CUSTOMER_REFUSED,

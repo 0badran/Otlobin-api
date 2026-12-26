@@ -44,67 +44,107 @@ export async function seedDatabase(): Promise<void> {
 
   const existingZones = await db.select().from(deliveryZones);
   if (existingZones.length === 0) {
-    const [nabrohZone] = await db
-      .insert(deliveryZones)
-      .values({
-        nameAr: "مدينة نبروه",
-        nameEn: "Nabroh City",
+    const zoneSpecs = [
+      {
+        name: "مدينة نبروه",
         baseDeliveryFeePiasters: 1500,
-      })
-      .returning();
-
-    const [outsideZone] = await db
-      .insert(deliveryZones)
-      .values({
-        nameAr: "خارج مدينة نبروه (القرى التابعة للمدينة)",
-        nameEn: "Outside Nabroh City",
+        areas: [{ name: "مدينة نبروه" }],
+      },
+      {
+        name: "قرى مركز نبروه — النطاق الأول",
         baseDeliveryFeePiasters: 4000,
-      })
-      .returning();
+        areas: [
+          { name: "كفر الجنينة البحري" },
+          { name: "درين" },
+          { name: "العزبة الحمراء" },
+        ],
+      },
+      {
+        name: "قرى مركز نبروه — النطاق الثاني",
+        baseDeliveryFeePiasters: 5000,
+        areas: [
+          { name: "الطيبة" },
+          { name: "الدروتين" },
+          { name: "نشا" },
+          { name: "كفر الحصة" },
+          { name: "كفر بهوت" },
+          { name: "طبنوها" },
+          { name: "سرسق" },
+        ],
+      },
+      {
+        name: "قرى مركز نبروه — النطاق الثالث",
+        baseDeliveryFeePiasters: 6000,
+        areas: [
+          { name: "تيرة" },
+          { name: "كفر الأبحر" },
+        ],
+      },
+      {
+        name: "قرى مركز نبروه — النطاق الرابع",
+        baseDeliveryFeePiasters: 7000,
+        areas: [
+          { name: "طنيخ" },
+          { name: "أبستو" },
+        ],
+      },
+      {
+        name: "قرى مركز نبروه — النطاق الخامس",
+        baseDeliveryFeePiasters: 8000,
+        areas: [
+          { name: "بهوت" },
+          { name: "ميت عباد" },
+          { name: "بانوب" },
+          { name: "كفر الدكروري" },
+          { name: "أفنيش" },
+          { name: "الخازندار" },
+        ],
+      },
+    ];
 
-    await db.insert(deliveryAreas).values([
-      {
-        deliveryZoneId: nabrohZone.id,
-        nameAr: "مدينة نبروه",
-        nameEn: "Nabroh City",
-      },
-      {
-        deliveryZoneId: outsideZone.id,
-        nameAr: "خارج مدينة نبروه (القرى التابعة للمدينة)",
-        nameEn: "Outside Nabroh City",
-      },
-    ]);
+    for (const spec of zoneSpecs) {
+      const [zone] = await db
+        .insert(deliveryZones)
+        .values({
+          name: spec.name,
+          baseDeliveryFeePiasters: spec.baseDeliveryFeePiasters,
+        })
+        .returning();
+
+      await db.insert(deliveryAreas).values(
+        spec.areas.map((area) => ({
+          deliveryZoneId: zone.id,
+          name: area.name,
+        })),
+      );
+    }
   }
 
   const starterCategories = [
     {
       slug: "bakeries",
-      nameAr: "مخابز",
-      nameEn: "Bakeries",
+      name: "مخابز",
       defaultCommissionBps: 1000,
       allowMultiStop: true,
       sortOrder: 1,
     },
     {
       slug: "fruits-vegetables",
-      nameAr: "فاكهة وخضروات",
-      nameEn: "Fruits & Vegetables",
+      name: "فاكهة وخضروات",
       defaultCommissionBps: 1000,
       allowMultiStop: true,
       sortOrder: 2,
     },
     {
       slug: "supermarkets",
-      nameAr: "سوبر ماركت",
-      nameEn: "Supermarkets",
+      name: "سوبر ماركت",
       defaultCommissionBps: 1000,
       allowMultiStop: true,
       sortOrder: 3,
     },
     {
       slug: "attara",
-      nameAr: "عطارة",
-      nameEn: "Spices & Attara",
+      name: "عطارة",
       defaultCommissionBps: 1000,
       allowMultiStop: true,
       sortOrder: 4,
@@ -131,8 +171,7 @@ export async function seedDatabase(): Promise<void> {
       .values({
         categoryId: supermarketCategory.id,
         barcode: "6221000000001",
-        nameAr: "لبن جهينة كامل الدسم 1 لتر",
-        nameEn: "Juhayna Full Cream Milk 1L",
+        name: "لبن جهينة كامل الدسم 1 لتر",
         brand: "Juhayna",
         unitType: UNIT_TYPES.PACK,
         source: MASTER_PRODUCT_SOURCES.SEED,
@@ -165,8 +204,7 @@ export async function seedDatabase(): Promise<void> {
         .values({
           categoryId: attaraCategory.id,
           barcode: "6221000000002",
-          nameAr: "فلفل أسمر مطحون",
-          nameEn: "Ground Black Pepper",
+          name: "فلفل أسمر مطحون",
           unitType: UNIT_TYPES.AMOUNT_PACK,
           source: MASTER_PRODUCT_SOURCES.SEED,
           status: MASTER_PRODUCT_STATUSES.APPROVED,
@@ -205,8 +243,7 @@ export async function seedDatabase(): Promise<void> {
       .values({
         categoryId: produceCategory.id,
         barcode: "6221000000003",
-        nameAr: "طماطم بلدي طازجة",
-        nameEn: "Fresh Baladi Tomatoes",
+        name: "طماطم بلدي طازجة",
         unitType: UNIT_TYPES.KG,
         source: MASTER_PRODUCT_SOURCES.SEED,
         status: MASTER_PRODUCT_STATUSES.APPROVED,

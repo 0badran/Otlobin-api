@@ -34,7 +34,6 @@ export async function getCompanyProfile(companyId: number) {
       phone: users.phone,
       isActive: users.isActive,
       hasDefaultPassword: users.hasDefaultPassword,
-      governorate: shippingCompanyProfiles.governorate,
       city: shippingCompanyProfiles.city,
       addressText: shippingCompanyProfiles.addressText,
       lat: shippingCompanyProfiles.lat,
@@ -54,19 +53,18 @@ export async function getCompanyProfile(companyId: number) {
  * Whether the company has an address yet. Derived from the row rather than stored as a column:
  * unlike a password (where only a hash exists, so the fact has to be recorded when it happens),
  * the address fields are the fact itself, so this can never drift and clearing the address flips
- * it back automatically. Governorate, city and the free-text address all have to be there; the
- * pin is optional because a company can type its address without granting location access.
+ * it back automatically. City and the free-text address have to be there; the pin is optional
+ * because a company can type its address without granting location access.
  */
 export function hasCompanyAddress(
-  row: { governorate: string | null; city: string | null; addressText: string | null } | null | undefined,
+  row: { city: string | null; addressText: string | null } | null | undefined,
 ): boolean {
-  return Boolean(row?.governorate && row?.city && row?.addressText);
+  return Boolean(row?.city && row?.addressText);
 }
 
 export async function companyHasAddress(companyId: number): Promise<boolean> {
   const [row] = await db
     .select({
-      governorate: shippingCompanyProfiles.governorate,
       city: shippingCompanyProfiles.city,
       addressText: shippingCompanyProfiles.addressText,
     })
@@ -76,7 +74,6 @@ export async function companyHasAddress(companyId: number): Promise<boolean> {
 }
 
 export interface CompanyAddressInput {
-  governorate?: string | null;
   city?: string | null;
   addressText?: string | null;
   lat?: number | null;
@@ -104,7 +101,6 @@ export async function updateCompanyAddress(companyId: number, input: CompanyAddr
     }
 
     const values = {
-      governorate: input.governorate !== undefined ? input.governorate : (existing?.governorate ?? null),
       city: input.city !== undefined ? input.city : (existing?.city ?? null),
       addressText: input.addressText !== undefined ? input.addressText : (existing?.addressText ?? null),
       lat,
@@ -407,7 +403,7 @@ export async function listAvailableOrders(limit: number, offset: number) {
   return rows.map((order) => ({
     id: order.id,
     orderNumber: order.orderNumber,
-    areaNameAr: orderAreaLabel(order.addressSnapshot),
+    areaName: orderAreaLabel(order.addressSnapshot),
     // Same number the push carries: goods minus the app's commission, summed over the stops.
     storePayPiasters: order.totalDriverPayStoresPiasters,
     storesCount: order.stopsCount,

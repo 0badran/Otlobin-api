@@ -18,9 +18,9 @@ import { users } from "./users.ts";
 
 export interface AddressSnapshot {
   areaId: number;
-  areaNameAr: string;
+  areaName: string;
   zoneId: number;
-  zoneNameAr: string;
+  zoneName: string;
   label: string;
   street: string;
   building?: string | null;

@@ -9,21 +9,25 @@ import {
   VEHICLE_TYPES,
 } from "../../config/constants.ts";
 import {
+  barcodeSchema,
   cairoDateSchema,
   egyptPhoneSchema,
   emailSchema,
   idParamSchema,
   latSchema,
   lngSchema,
+  normalizedDigitsString,
+  numericInput,
   passwordSchema,
+  positiveIntIdSchema,
   unitTypeSchema,
 } from "../../utils/validation.ts";
 
 export const adminIdParam = idParamSchema();
 
 export const storeReliabilityQuery = z.object({
-  days: z.coerce.number().int().min(1).max(90).default(7),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
+  days: numericInput(z.coerce.number().int().min(1).max(90)).default(7),
+  limit: numericInput(z.coerce.number().int().min(1).max(200)).default(50),
 });
 
 export const settingsPatchBody = z.object({
@@ -46,8 +50,8 @@ export const settingsPatchBody = z.object({
   deliveryTimeBufferMinutes: z.number().int().min(0).max(120).optional(),
   maxStoreDistanceKm: z.number().positive().max(500).nullable().optional(),
   archivedProductRetentionDays: z.number().int().min(1).max(365).optional(),
-  supportPhone: z.string().trim().max(20).nullable().optional(),
-  supportWhatsapp: z.string().trim().max(20).nullable().optional(),
+  supportPhone: normalizedDigitsString(20).nullable().optional(),
+  supportWhatsapp: normalizedDigitsString(20).nullable().optional(),
   supportEmail: z
     .string()
     .trim()
@@ -66,8 +70,7 @@ export const settingsPatchBody = z.object({
 
 export const categoryBody = z.object({
   slug: z.string().trim().min(2).max(60),
-  nameAr: z.string().trim().min(2).max(120),
-  nameEn: z.string().trim().min(2).max(120),
+  name: z.string().trim().min(2).max(120),
   iconUrl: z.string().trim().nullable().optional(),
   defaultCommissionBps: z.number().int().min(0).max(5000).default(1000),
   allowMultiStop: z.boolean().default(true),
@@ -76,8 +79,7 @@ export const categoryBody = z.object({
 });
 
 export const zoneBody = z.object({
-  nameAr: z.string().trim().min(2).max(120),
-  nameEn: z.string().trim().min(2).max(120),
+  name: z.string().trim().min(2).max(120),
   baseDeliveryFeePiasters: z.number().int().min(0),
   extraStoreFeePiastersOverride: z.number().int().min(0).nullable().optional(),
   isActive: z.boolean().default(true),
@@ -85,16 +87,14 @@ export const zoneBody = z.object({
 
 export const areaBody = z.object({
   deliveryZoneId: z.number().int().positive(),
-  nameAr: z.string().trim().min(2).max(120),
-  nameEn: z.string().trim().min(2).max(120),
+  name: z.string().trim().min(2).max(120),
   isActive: z.boolean().default(true),
 });
 
 export const masterProductBody = z.object({
-  categoryId: z.number().int().positive(),
-  barcode: z.string().trim().max(64).nullable().optional(),
-  nameAr: z.string().trim().min(2).max(200),
-  nameEn: z.string().trim().max(200).nullable().optional(),
+  categoryId: positiveIntIdSchema,
+  barcode: barcodeSchema.nullable().optional(),
+  name: z.string().trim().min(2).max(200),
   brand: z.string().trim().max(120).nullable().optional(),
   description: z.string().trim().max(1000).nullable().optional(),
   unitType: unitTypeSchema.default(UNIT_TYPES.PIECE),
@@ -110,17 +110,16 @@ export const masterProductBody = z.object({
     .default([]),
 });
 
-export const approveMasterBody = z.object({ nameAr: z.string().trim().min(2).optional() });
+export const approveMasterBody = z.object({ name: z.string().trim().min(2).optional() });
 
 /**
  * An admin fixing a draft before approving it. Every field is optional; only the ones sent are
  * compared, and the differences are what the submitting store is told about.
  */
 export const patchMasterBody = z.object({
-  categoryId: z.number().int().positive().optional(),
-  barcode: z.string().trim().max(64).nullable().optional(),
-  nameAr: z.string().trim().min(2).max(200).optional(),
-  nameEn: z.string().trim().max(200).nullable().optional(),
+  categoryId: positiveIntIdSchema.optional(),
+  barcode: barcodeSchema.nullable().optional(),
+  name: z.string().trim().min(2).max(200).optional(),
   brand: z.string().trim().max(120).nullable().optional(),
   description: z.string().trim().max(1000).nullable().optional(),
   unitType: unitTypeSchema.optional(),
@@ -137,8 +136,8 @@ export const mergeMasterBody = z.object({
 export const importMasterBody = z.object({ items: z.array(masterProductBody).min(1).max(500) });
 export const promoteMasterBody = z
   .object({
-    nameAr: z.string().trim().min(2).max(200).optional(),
-    barcode: z.string().trim().max(64).nullable().optional(),
+    name: z.string().trim().min(2).max(200).optional(),
+    barcode: barcodeSchema.nullable().optional(),
   })
   .optional();
 
@@ -212,9 +211,9 @@ export const settlementRangeQuery = settlementRangeBase.refine(
 
 export const adminClaimListQuery = z.object({
   status: z.enum(["pending", "accepted", "rejected"]).optional(),
-  companyId: z.coerce.number().int().positive().optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
+  companyId: positiveIntIdSchema.optional(),
+  limit: numericInput(z.coerce.number().int().min(1).max(100)).default(20),
+  offset: numericInput(z.coerce.number().int().min(0)).default(0),
 });
 
 /** The admin says why the money did not arrive, and the company reads it before resubmitting. */
@@ -261,12 +260,12 @@ export const adminOrdersQuerySchema = z
         PARENT_ORDER_STATUSES.CANCELLED,
       ])
       .optional(),
-    companyId: z.coerce.number().int().positive().optional(),
-    driverId: z.coerce.number().int().positive().optional(),
+    companyId: positiveIntIdSchema.optional(),
+    driverId: positiveIntIdSchema.optional(),
     from: cairoDateSchema.optional(),
     to: cairoDateSchema.optional(),
-    limit: z.coerce.number().int().min(1).max(100).default(20),
-    offset: z.coerce.number().int().min(0).default(0),
+    limit: numericInput(z.coerce.number().int().min(1).max(100)).default(20),
+    offset: numericInput(z.coerce.number().int().min(0)).default(0),
   })
   .refine((data) => !data.from || !data.to || data.from.getTime() < data.to.getTime(), {
     message: "'from' must be strictly before 'to'",
@@ -277,8 +276,8 @@ export const returnsQuerySchema = z
   .object({
     from: cairoDateSchema.optional(),
     to: cairoDateSchema.optional(),
-    storeId: z.coerce.number().int().positive().optional(),
-    driverId: z.coerce.number().int().positive().optional(),
+    storeId: positiveIntIdSchema.optional(),
+    driverId: positiveIntIdSchema.optional(),
     reason: z
       .enum([
         DELIVERY_FAILURE_REASONS.CUSTOMER_REFUSED,

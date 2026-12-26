@@ -15,7 +15,7 @@ export interface StoreReliabilityRow {
   storeName: string;
   storePhone: string;
   categoryId: number;
-  categoryNameAr: string;
+  categoryName: string;
   receivedStops: number;
   /** Refusals and missed windows together: the same fault from the customer's side. */
   lostStops: number;
@@ -45,7 +45,7 @@ export async function computeStoreReliability(options: { days: number; now?: Dat
       storeName: stores.name,
       storePhone: stores.phone,
       categoryId: stores.categoryId,
-      categoryNameAr: storeCategories.nameAr,
+      categoryName: storeCategories.name,
       lastNotifiedAt: stores.reliabilityNotifiedAt,
       receivedStops: sql<number>`count(${orderStops.id})::int`,
       lostStops: sql<number>`count(${orderStops.id}) filter (where ${orderStops.cancelReasonCode} = ${STOP_CANCEL_REASONS.STORE_REJECTED})::int`,
@@ -62,7 +62,7 @@ export async function computeStoreReliability(options: { days: number; now?: Dat
       stores.name,
       stores.phone,
       stores.categoryId,
-      storeCategories.nameAr,
+      storeCategories.name,
       stores.reliabilityNotifiedAt,
     );
 
@@ -76,7 +76,7 @@ export async function computeStoreReliability(options: { days: number; now?: Dat
         storeName: row.storeName,
         storePhone: row.storePhone,
         categoryId: row.categoryId,
-        categoryNameAr: row.categoryNameAr,
+        categoryName: row.categoryName,
         receivedStops: row.receivedStops,
         lostStops: row.lostStops,
         shortStops: row.shortStops,

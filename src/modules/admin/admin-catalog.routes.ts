@@ -101,8 +101,7 @@ adminCatalogRouter.post(
         .values({
           categoryId: body.categoryId,
           barcode: body.barcode ?? null,
-          nameAr: body.nameAr,
-          nameEn: body.nameEn ?? null,
+          name: body.name,
           brand: body.brand ?? null,
           description: body.description ?? null,
           unitType: body.unitType,
@@ -124,14 +123,14 @@ adminCatalogRouter.post(
   requireRoles(USER_ROLES.ADMIN),
   validate({ params: adminIdParam, body: approveMasterBody }),
   async (req, res) => {
-    const { nameAr } = req.body as z.infer<typeof approveMasterBody>;
+    const { name } = req.body as z.infer<typeof approveMasterBody>;
     const masterProductId = Number(req.params.id);
 
     const [updated] = await db
       .update(masterProducts)
       .set({
         status: MASTER_PRODUCT_STATUSES.APPROVED,
-        ...(nameAr ? { nameAr } : {}),
+        ...(name ? { name } : {}),
         // The refusal is history once the entry is accepted, so it stops reading as current.
         rejectionReason: null,
         rejectedByUserId: null,
@@ -159,7 +158,7 @@ adminCatalogRouter.post(
     if (changes.length > 0 && updated.submittedByStoreId !== null) {
       await notifyStoreMasterProductApproved({
         masterProductId,
-        nameAr: updated.nameAr,
+        name: updated.name,
         storeId: updated.submittedByStoreId,
         changes,
       });
@@ -214,8 +213,7 @@ adminCatalogRouter.patch(
       Object.assign(patch, { [field]: value });
     }
 
-    if (body.nameAr !== undefined) record("nameAr", body.nameAr);
-    if (body.nameEn !== undefined) record("nameEn", body.nameEn ?? null);
+    if (body.name !== undefined) record("name", body.name);
     if (body.brand !== undefined) record("brand", body.brand ?? null);
     if (body.description !== undefined) record("description", body.description ?? null);
     if (body.unitType !== undefined) record("unitType", body.unitType);
@@ -278,7 +276,7 @@ adminCatalogRouter.post(
     if (updated.submittedByStoreId !== null) {
       await notifyStoreMasterProductRejected({
         masterProductId: updated.id,
-        nameAr: updated.nameAr,
+        name: updated.name,
         storeId: updated.submittedByStoreId,
         reason,
       });
@@ -445,8 +443,7 @@ adminCatalogRouter.post(
         .values({
           categoryId: item.categoryId,
           barcode: item.barcode ?? null,
-          nameAr: item.nameAr,
-          nameEn: item.nameEn ?? null,
+          name: item.name,
           brand: item.brand ?? null,
           unitType: item.unitType,
           source: MASTER_PRODUCT_SOURCES.CSV_IMPORT,
@@ -466,7 +463,7 @@ adminCatalogRouter.post(
   validate({ params: adminIdParam, body: promoteMasterBody }),
   async (req, res) => {
     const productId = Number(req.params.id);
-    const body = (req.body ?? {}) as { nameAr?: string; barcode?: string | null };
+    const body = (req.body ?? {}) as { name?: string; barcode?: string | null };
 
     const promoted = await db.transaction(async (tx) => {
       const [row] = await tx
@@ -502,7 +499,7 @@ adminCatalogRouter.post(
         .values({
           categoryId: row.store.categoryId,
           barcode: body.barcode ?? row.product.barcode ?? null,
-          nameAr: body.nameAr ?? row.product.name,
+          name: body.name ?? row.product.name,
           description: row.product.description,
           unitType: row.product.unitType,
           imageUrl: firstImg?.imageUrl ?? null,

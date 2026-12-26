@@ -5,7 +5,7 @@ const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
 const UNTRANSLATED_TAG_RE = /^[a-z]{2,3}:/i;
 const QUANTITY_UNIT_RE = /^(\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)$/;
 
-const UNIT_TO_AR: Record<string, string> = {
+const UNIT_LABELS: Record<string, string> = {
   ml: "مل",
   l: "لتر",
   cl: "سل",
@@ -26,10 +26,10 @@ function pickArabicText(value: string | undefined | null): string | null {
 }
 
 function extractArabicCategories(
-  tagsAr: string[] | undefined,
+  categoryTags: string[] | undefined,
   rawCategories: string | undefined,
 ): string[] {
-  const fromTags = (tagsAr ?? [])
+  const fromTags = (categoryTags ?? [])
     .map((t) => t.trim())
     .filter((t) => t.length > 0 && !UNTRANSLATED_TAG_RE.test(t) && ARABIC_CHAR_RE.test(t));
 
@@ -46,10 +46,10 @@ function extractArabicCategories(
 }
 
 function extractArabicBrand(
-  brandsTagsAr: string[] | undefined,
+  brandTags: string[] | undefined,
   rawBrands: string | undefined,
 ): string | null {
-  for (const tag of brandsTagsAr ?? []) {
+  for (const tag of brandTags ?? []) {
     const trimmed = tag.trim();
     if (trimmed && !UNTRANSLATED_TAG_RE.test(trimmed) && ARABIC_CHAR_RE.test(trimmed)) {
       return trimmed;
@@ -78,18 +78,18 @@ function extractArabicQuantity(
     }
     const match = QUANTITY_UNIT_RE.exec(trimmed);
     if (match) {
-      const arUnit = UNIT_TO_AR[match[2].toLowerCase()];
-      if (arUnit) {
-        return `${match[1]} ${arUnit}`;
+      const unitLabel = UNIT_LABELS[match[2].toLowerCase()];
+      if (unitLabel) {
+        return `${match[1]} ${unitLabel}`;
       }
     }
   }
 
   if (productQuantity !== undefined && productQuantity !== null && productQuantityUnit) {
     const numStr = String(productQuantity).trim();
-    const arUnit = UNIT_TO_AR[productQuantityUnit.trim().toLowerCase()];
-    if (numStr && arUnit) {
-      return `${numStr} ${arUnit}`;
+    const unitLabel = UNIT_LABELS[productQuantityUnit.trim().toLowerCase()];
+    if (numStr && unitLabel) {
+      return `${numStr} ${unitLabel}`;
     }
   }
 
@@ -98,12 +98,12 @@ function extractArabicQuantity(
 
 export interface OpenFoodFactsProductMatch {
   barcode: string;
-  nameAr: string | null;
-  descriptionAr: string | null;
+  name: string | null;
+  description: string | null;
   brand: string | null;
   quantityLabel: string | null;
   categoryLabel: string | null;
-  categoryLabelsAr: string[];
+  categoryLabels: string[];
   localImageUrl: string | null;
 }
 
@@ -171,14 +171,14 @@ export async function lookupBarcodeOnOpenFoodFacts(
       return null;
     }
 
-    const nameAr =
+    const name =
       pickArabicText(data.product.product_name_ar) ??
       pickArabicText(data.product.abbreviated_product_name_ar) ??
       pickArabicText(data.product.generic_name_ar) ??
       pickArabicText(data.product.product_name);
 
-    const genericAr = pickArabicText(data.product.generic_name_ar);
-    const descriptionAr = genericAr && genericAr !== nameAr ? genericAr : null;
+    const genericName = pickArabicText(data.product.generic_name_ar);
+    const description = genericName && genericName !== name ? genericName : null;
 
     const brand = extractArabicBrand(data.product.brands_tags_ar, data.product.brands);
     const quantityLabel = extractArabicQuantity(
@@ -186,16 +186,16 @@ export async function lookupBarcodeOnOpenFoodFacts(
       data.product.product_quantity,
       data.product.product_quantity_unit,
     );
-    const categoryLabelsAr = extractArabicCategories(
+    const categoryLabels = extractArabicCategories(
       data.product.categories_tags_ar,
       data.product.categories,
     );
-    const categoryLabel = categoryLabelsAr.at(-1) ?? null;
+    const categoryLabel = categoryLabels.at(-1) ?? null;
     const remoteImage = data.product.image_front_url || data.product.image_url;
 
     if (
-      !nameAr &&
-      !descriptionAr &&
+      !name &&
+      !description &&
       !brand &&
       !quantityLabel &&
       !categoryLabel &&
@@ -235,8 +235,8 @@ export async function lookupBarcodeOnOpenFoodFacts(
     }
 
     if (
-      !nameAr &&
-      !descriptionAr &&
+      !name &&
+      !description &&
       !brand &&
       !quantityLabel &&
       !categoryLabel &&
@@ -247,12 +247,12 @@ export async function lookupBarcodeOnOpenFoodFacts(
 
     return {
       barcode,
-      nameAr,
-      descriptionAr,
+      name,
+      description,
       brand,
       quantityLabel,
       categoryLabel,
-      categoryLabelsAr,
+      categoryLabels,
       localImageUrl,
     };
   } catch {

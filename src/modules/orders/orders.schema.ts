@@ -4,10 +4,10 @@ import {
   ORDER_ISSUE_TYPES,
   SUBSTITUTION_PREFERENCES,
 } from "../../config/constants.ts";
-import { idParamSchema } from "../../utils/validation.ts";
+import { idParamSchema, numericInput, positiveIntIdSchema } from "../../utils/validation.ts";
 
 export const checkoutBody = z.object({
-  addressId: z.number().int().positive(),
+  addressId: positiveIntIdSchema,
   /**
    * The one question the customer answers at checkout about an item a store cannot supply. It is
    * stored on the order, so a shortage later never turns into the same question again.
@@ -29,8 +29,8 @@ export const orderIdParam = idParamSchema();
 
 export const listOrdersQuery = z.object({
   /** The id of the last order on the previous page. */
-  cursor: z.coerce.number().int().positive().optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(30),
+  cursor: positiveIntIdSchema.optional(),
+  limit: numericInput(z.coerce.number().int().min(1).max(50)).default(30),
   /**
    * Customer order history filter tab: active, completed, or cancelled (omit for all orders).
    */
@@ -58,7 +58,7 @@ export const rateOrderBody = z.object({
 });
 
 export const createIssueBody = z.object({
-  orderStopId: z.coerce.number().int().positive().optional(),
+  orderStopId: positiveIntIdSchema.optional(),
   issueType: z.enum([
     ORDER_ISSUE_TYPES.MISSING_ITEM,
     ORDER_ISSUE_TYPES.DAMAGED,

@@ -146,7 +146,7 @@ adminOperationsRouter.get(
       .select({
         id: storeJoinRequests.id,
         categoryId: storeJoinRequests.categoryId,
-        categoryNameAr: storeCategories.nameAr,
+        categoryName: storeCategories.name,
         name: storeJoinRequests.name,
         phone: storeJoinRequests.phone,
         email: storeJoinRequests.email,
@@ -525,7 +525,6 @@ adminOperationsRouter.post(
     const passwordHash = await bcrypt.hash(initialPassword, 10);
     const hasDefaultPassword = body.password === undefined || body.password === body.phone;
     const hasAddress =
-      body.governorate !== undefined ||
       body.city !== undefined ||
       body.addressText !== undefined ||
       body.lat !== undefined;
@@ -546,7 +545,6 @@ adminOperationsRouter.post(
       if (hasAddress) {
         await tx.insert(shippingCompanyProfiles).values({
           userId: created.id,
-          governorate: body.governorate ?? null,
           city: body.city ?? null,
           addressText: body.addressText ?? null,
           lat: body.lat ?? null,
@@ -564,7 +562,6 @@ adminOperationsRouter.post(
         companyName: company.companyName,
         phone: company.phone,
         hasDefaultPassword: company.hasDefaultPassword,
-        governorate: body.governorate ?? null,
         city: body.city ?? null,
         addressText: body.addressText ?? null,
         lat: body.lat ?? null,
@@ -583,7 +580,6 @@ adminOperationsRouter.get("/shipping-companies", async (_req, res) => {
       phone: users.phone,
       isActive: users.isActive,
       hasDefaultPassword: users.hasDefaultPassword,
-      governorate: shippingCompanyProfiles.governorate,
       city: shippingCompanyProfiles.city,
       addressText: shippingCompanyProfiles.addressText,
       lat: shippingCompanyProfiles.lat,
@@ -685,7 +681,7 @@ adminOperationsRouter.get(
     res.json({
       orders: rows.map(({ addressSnapshot, ...row }) => ({
         ...row,
-        areaNameAr: orderAreaLabel(addressSnapshot),
+        areaName: orderAreaLabel(addressSnapshot),
       })),
       total: totalRow?.total ?? 0,
       limit: query.limit,

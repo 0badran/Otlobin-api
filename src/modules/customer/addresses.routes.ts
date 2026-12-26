@@ -7,6 +7,7 @@ import { addresses, deliveryAreas, deliveryZones } from "../../db/schema/index.t
 import { requireAuth, requireRoles } from "../../middlewares/auth.middleware.ts";
 import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
+import { assertPointInServiceArea } from "../../services/service-area.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
 import { addressBody, addressPatchBody, customerIdParam } from "./customer.schema.ts";
 
@@ -42,10 +43,9 @@ addressesRouter.get("/delivery-areas", async (_req, res) => {
         r.zone.extraStoreFeePiastersOverride ?? settings.extraStoreFeePiasters;
       return {
         id: r.area.id,
-        nameAr: r.area.nameAr,
-        nameEn: r.area.nameEn,
+        name: r.area.name,
         zoneId: r.zone.id,
-        zoneNameAr: r.zone.nameAr,
+        zoneName: r.zone.name,
         ...(settings.showDeliveryFeeBeforeCart
           ? {
               baseDeliveryFeePiasters: r.zone.baseDeliveryFeePiasters,
@@ -64,14 +64,14 @@ addressesRouter.get(
   requireRoles(USER_ROLES.CUSTOMER),
   async (req, res) => {
     const rows = await db
-      .select({ address: addresses, areaNameAr: deliveryAreas.nameAr })
+      .select({ address: addresses, areaName: deliveryAreas.name })
       .from(addresses)
       .innerJoin(deliveryAreas, eq(addresses.areaId, deliveryAreas.id))
       .where(eq(addresses.userId, req.user!.id))
       .orderBy(desc(addresses.isDefault), desc(addresses.id));
 
     res.json({
-      addresses: rows.map((r) => ({ ...r.address, areaNameAr: r.areaNameAr })),
+      addresses: rows.map((r) => ({ ...r.address, areaName: r.areaName })),
     });
   },
 );
@@ -84,6 +84,7 @@ addressesRouter.post(
   async (req, res) => {
     const body = req.body as z.infer<typeof addressBody>;
     await ensureActiveDeliveryArea(body.areaId);
+    assertPointInServiceArea(body.lat, body.lng);
 
     const created = await db.transaction(async (tx) => {
       if (body.isDefault) {
@@ -131,6 +132,10 @@ addressesRouter.patch(
 
     if (body.areaId) {
       await ensureActiveDeliveryArea(body.areaId);
+    }
+
+    if (body.lat !== undefined || body.lng !== undefined) {
+      assertPointInServiceArea(body.lat ?? existing.lat, body.lng ?? existing.lng);
     }
 
     const updated = await db.transaction(async (tx) => {

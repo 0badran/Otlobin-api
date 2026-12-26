@@ -16,8 +16,7 @@ import { users } from "./users.ts";
 export const storeCategories = pgTable("store_categories", {
   id: serial("id").primaryKey(),
   slug: varchar("slug", { length: 60 }).notNull().unique(),
-  nameAr: varchar("name_ar", { length: 120 }).notNull(),
-  nameEn: varchar("name_en", { length: 120 }).notNull(),
+  name: varchar("name", { length: 120 }).notNull(),
   iconUrl: text("icon_url"),
   defaultCommissionBps: integer("default_commission_bps").notNull().default(1000),
   allowMultiStop: boolean("allow_multi_stop").notNull().default(true),
@@ -96,7 +95,7 @@ export const storeSubCategories = pgTable("store_sub_categories", {
   storeId: integer("store_id")
     .notNull()
     .references(() => stores.id, { onDelete: "cascade" }),
-  nameAr: varchar("name_ar", { length: 120 }).notNull(),
+  name: varchar("name", { length: 120 }).notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
 });

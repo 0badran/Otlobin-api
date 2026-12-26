@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { latSchema, lngSchema } from "../../utils/validation.ts";
 
-export const reverseGeocodeQuery = z.object({
-  lat: z.coerce.number().min(-90).max(90),
-  lng: z.coerce.number().min(-180).max(180),
+export const coordinatesQuery = z.object({
+  lat: latSchema,
+  lng: lngSchema,
 });
+
+export const reverseGeocodeQuery = coordinatesQuery;

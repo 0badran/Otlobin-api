@@ -16,6 +16,7 @@ import { validate } from "../../middlewares/validate.middleware.ts";
 import { getPlatformSettingsRow } from "../../services/cart-pricing.service.ts";
 import { deleteUploadedFile, saveCompressedImage } from "../../services/image.service.ts";
 import { badRequest, notFound } from "../../utils/errors.ts";
+import { numericInput } from "../../utils/validation.ts";
 import {
   adminIdParam,
   areaBody,
@@ -26,7 +27,7 @@ import {
 } from "./admin.schema.ts";
 
 const bannerCreateFieldsSchema = z.object({
-  sortOrder: z.coerce.number().int().default(0),
+  sortOrder: numericInput(z.coerce.number().int()).default(0),
   isActive: z
     .enum(["true", "false"])
     .optional()

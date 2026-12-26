@@ -25,7 +25,6 @@ export const shippingCompanyProfiles = pgTable(
       .notNull()
       .unique()
       .references(() => users.id, { onDelete: "cascade" }),
-    governorate: varchar("governorate", { length: 40 }),
     city: varchar("city", { length: 120 }),
     addressText: varchar("address_text", { length: 255 }),
     lat: doublePrecision("lat"),

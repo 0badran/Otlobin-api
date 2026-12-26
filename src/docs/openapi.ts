@@ -138,12 +138,12 @@ export function buildOpenApiSpec() {
   // Customer
   addEndpoint("get", "/api/v1/customer/delivery-areas", "Customer", "List Nabroh & village areas", false);
   addEndpoint("get", "/api/v1/customer/addresses", "Customer", "List customer addresses", true);
-  addEndpoint("post", "/api/v1/customer/addresses", "Customer", "Create customer address", true, addressBody);
-  addEndpoint("patch", "/api/v1/customer/addresses/{id}", "Customer", "Update customer address", true, addressPatchBody);
+  addEndpoint("post", "/api/v1/customer/addresses", "Customer", "Create customer address (returns 400 LOCATION_OUT_OF_SUPPORT when coordinates are outside supported service regions)", true, addressBody);
+  addEndpoint("patch", "/api/v1/customer/addresses/{id}", "Customer", "Update customer address (returns 400 LOCATION_OUT_OF_SUPPORT when updated coordinates are outside supported service regions)", true, addressPatchBody);
   addEndpoint("delete", "/api/v1/customer/addresses/{id}", "Customer", "Delete customer address", true);
   addEndpoint("get", "/api/v1/customer/banners", "Customer", "List active image-only home banners ordered by sortOrder", false);
   addEndpoint("get", "/api/v1/customer/categories", "Customer", "List active dynamic categories", false);
-  addEndpoint("get", "/api/v1/customer/home", "Customer", "Unified public home feed: banners, categories, nearby stores (actual road distance), featured products & header delivery time (from nearest shipping company when coords are supplied)", false);
+  addEndpoint("get", "/api/v1/customer/home", "Customer", "Unified public home feed: banners, categories, nearby stores (actual road distance), featured products, header delivery time & serviceCoverage when coords are supplied", false);
   addEndpoint("get", "/api/v1/customer/app-settings", "Customer", "Public support contacts, terms link, minimum order and header delivery time settings (supports optional lat/lng for nearest shipping company ETA)", false);
   addEndpoint("get", "/api/v1/customer/stores", "Customer", "Browse approved stores (supports optional lat/lng sorting by actual road distance)", false);
   addEndpoint("get", "/api/v1/customer/stores/{id}/products", "Customer", "List store products & variants (supports optional lat/lng for actual road distance)", false);
@@ -185,7 +185,7 @@ export function buildOpenApiSpec() {
   addEndpoint("put", "/api/v1/store/working-hours", "Store", "Configure weekly working hours (Africa/Cairo)", true, workingHoursBody);
   addEndpoint("get", "/api/v1/store/sub-categories", "Store", "List store sub-categories", true);
   addEndpoint("post", "/api/v1/store/sub-categories", "Store", "Create store sub-category", true, subCategoryBody);
-  addEndpoint("patch", "/api/v1/store/sub-categories/{id}", "Store", "Update store sub-category (nameAr, sortOrder, isActive)", true, updateSubCategoryBody);
+  addEndpoint("patch", "/api/v1/store/sub-categories/{id}", "Store", "Update store sub-category (name, sortOrder, isActive)", true, updateSubCategoryBody);
   addEndpoint("delete", "/api/v1/store/sub-categories/{id}", "Store", "Delete store sub-category (unlinks products via set null)", true);
   addEndpoint("get", "/api/v1/store/catalog/barcode/{barcode}", "Store", "Lookup barcode across store -> master catalog -> Open Food Facts", true);
   addEndpoint("get", "/api/v1/store/catalog/master", "Store", "Search approved master catalog", true);
@@ -236,8 +236,8 @@ export function buildOpenApiSpec() {
   addEndpoint("post", "/api/v1/shipping-company/commission/claims", "Shipping company", "Claim the whole outstanding commission as paid", true, submitCommissionClaimBody);
   addEndpoint("get", "/api/v1/shipping-company/commission/claims", "Shipping company", "The company's commission claims", true);
   addEndpoint("get", "/api/v1/shipping-company/stats", "Shipping company", "Sales, returns and commission owed to the app", true);
-  addEndpoint("get", "/api/v1/geo/governorates", "Geo", "The 27 Egyptian governorates for the address dropdown", true);
-  addEndpoint("get", "/api/v1/geo/reverse", "Geo", "Reverse geocode device coordinates into governorate, city and address", true);
+  addEndpoint("get", "/api/v1/geo/check", "Geo", "Public check whether coordinates fall inside a supported delivery region", false);
+  addEndpoint("get", "/api/v1/geo/reverse", "Geo", "Reverse geocode coordinates into city, address and service coverage status", false);
 
   // Admin & Shipping Manager
   addEndpoint("get", "/api/v1/admin/settings", "Admin", "Get platform settings & feature flags", true);

@@ -22,6 +22,7 @@ import { saveCompressedImage, uploadedFileExists } from "../../services/image.se
 import { lookupBarcodeOnOpenFoodFacts } from "../../services/openfoodfacts.service.ts";
 import { notifyAdminsMasterProductDraft } from "../../services/notification.service.ts";
 import { badRequest, conflict, notFound } from "../../utils/errors.ts";
+import { normalizeDigits } from "../../utils/digits.ts";
 import {
   createProductBody,
   getStoreId,
@@ -77,12 +78,12 @@ function normalizeArabicText(text: string): string {
 
 async function matchStoreSubCategory(
   storeId: number,
-  categoryLabelsAr: string[],
-): Promise<{ id: number; nameAr: string } | null> {
-  if (categoryLabelsAr.length === 0) return null;
+  categoryLabels: string[],
+): Promise<{ id: number; name: string } | null> {
+  if (categoryLabels.length === 0) return null;
 
   const subCategories = await db
-    .select({ id: storeSubCategories.id, nameAr: storeSubCategories.nameAr })
+    .select({ id: storeSubCategories.id, name: storeSubCategories.name })
     .from(storeSubCategories)
     .where(and(eq(storeSubCategories.storeId, storeId), eq(storeSubCategories.isActive, true)))
     .orderBy(asc(storeSubCategories.sortOrder));
@@ -91,15 +92,15 @@ async function matchStoreSubCategory(
 
   const normalizedSubs = subCategories.map((sub) => ({
     ...sub,
-    norm: normalizeArabicText(sub.nameAr),
+    norm: normalizeArabicText(sub.name),
   }));
 
-  // Most specific Arabic category first.
-  const prioritizedLabels = [...categoryLabelsAr].reverse().map(normalizeArabicText).filter(Boolean);
+  // Most specific category first.
+  const prioritizedLabels = [...categoryLabels].reverse().map(normalizeArabicText).filter(Boolean);
 
   for (const normCat of prioritizedLabels) {
     const exact = normalizedSubs.find((sub) => sub.norm === normCat);
-    if (exact) return { id: exact.id, nameAr: exact.nameAr };
+    if (exact) return { id: exact.id, name: exact.name };
   }
 
   for (const normCat of prioritizedLabels) {
@@ -107,7 +108,7 @@ async function matchStoreSubCategory(
     const partial = normalizedSubs.find(
       (sub) => sub.norm.length >= 3 && (sub.norm.includes(normCat) || normCat.includes(sub.norm)),
     );
-    if (partial) return { id: partial.id, nameAr: partial.nameAr };
+    if (partial) return { id: partial.id, name: partial.name };
   }
 
   return null;
@@ -116,7 +117,7 @@ async function matchStoreSubCategory(
 // Route 1: Scan Barcode -> Store product -> Master catalog -> Open Food Facts
 storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
   const storeId = getStoreId(req);
-  const barcode = req.params.barcode.trim();
+  const barcode = normalizeDigits(req.params.barcode.trim());
 
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId));
   if (!store) throw notFound("Store not found");
@@ -162,18 +163,18 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
     return;
   }
 
-  const matchedSubCategory = await matchStoreSubCategory(storeId, offMatch.categoryLabelsAr);
+  const matchedSubCategory = await matchStoreSubCategory(storeId, offMatch.categoryLabels);
 
   // Open Food Facts can return a product with photo/category/brand (or only a non-Arabic name).
   // Do not create a master draft without an Arabic name; return the partial data so the store can prefill a custom product.
-  if (!offMatch.nameAr) {
+  if (!offMatch.name) {
     res.json({
       source: "not_found",
       barcode,
       message: "Barcode found without an Arabic product name; proceed with custom product creation",
       partialMatch: {
         imageUrl: offMatch.localImageUrl,
-        description: offMatch.descriptionAr,
+        description: offMatch.description,
         categoryLabel: offMatch.categoryLabel,
         suggestedSubCategoryId: matchedSubCategory?.id ?? null,
         suggestedSubCategory: matchedSubCategory,
@@ -189,10 +190,9 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
     .values({
       categoryId: store.categoryId,
       barcode,
-      nameAr: offMatch.nameAr,
-      nameEn: null,
+      name: offMatch.name,
       brand: offMatch.brand,
-      description: offMatch.descriptionAr,
+      description: offMatch.description,
       unitType: UNIT_TYPES.PACK,
       imageUrl: offMatch.localImageUrl,
       source: MASTER_PRODUCT_SOURCES.OPEN_FOOD_FACTS,
@@ -211,7 +211,7 @@ storeCatalogRouter.get("/catalog/barcode/:barcode", async (req, res) => {
   if (createdDraft) {
     await notifyAdminsMasterProductDraft({
       masterProductId: createdDraft.id,
-      nameAr: createdDraft.nameAr,
+      name: createdDraft.name,
       barcode: createdDraft.barcode,
       storeId,
       storeName: store.name,
@@ -238,7 +238,7 @@ storeCatalogRouter.get(
     const query = req.validatedQuery as z.infer<typeof masterSearchQuery>;
     const conds = [eq(masterProducts.status, MASTER_PRODUCT_STATUSES.APPROVED)];
     if (query.categoryId) conds.push(eq(masterProducts.categoryId, query.categoryId));
-    if (query.q) conds.push(ilike(masterProducts.nameAr, `%${query.q}%`));
+    if (query.q) conds.push(ilike(masterProducts.name, `%${query.q}%`));
 
     const rows = await db.select().from(masterProducts).where(and(...conds)).limit(30);
     const ids = rows.map((r) => r.id);
@@ -325,7 +325,7 @@ storeCatalogRouter.post("/products", validate({ body: createProductBody }), asyn
           { status: master.status },
         );
       }
-      resolvedName = master.nameAr;
+      resolvedName = master.name;
       resolvedBarcode = master.barcode || resolvedBarcode;
       masterImageUrl = master.imageUrl;
       masterCategoryId = master.categoryId;

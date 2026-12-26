@@ -211,7 +211,7 @@ export interface DriverAssignmentStopBrief {
 export interface DriverAssignmentBrief {
   parentOrderId: number;
   orderNumber: string;
-  areaNameAr: string;
+  areaName: string;
   storesCount: number;
   stops: DriverAssignmentStopBrief[];
   totalStorePayPiasters: number;
@@ -264,7 +264,7 @@ export async function loadDriverAssignmentBrief(
   return {
     parentOrderId: order.id,
     orderNumber: order.orderNumber,
-    areaNameAr: orderAreaLabel(order.addressSnapshot),
+    areaName: orderAreaLabel(order.addressSnapshot),
     storesCount: stops.length,
     stops,
     totalStorePayPiasters: order.totalDriverPayStoresPiasters,
@@ -352,11 +352,11 @@ export function buildAvailableOrderAnnouncement(order: {
   totalDriverPayStoresPiasters: number;
   addressSnapshot: AddressSnapshot | null;
 }) {
-  const areaNameAr = orderAreaLabel(order.addressSnapshot);
+  const areaName = orderAreaLabel(order.addressSnapshot);
   return {
     payload: {
       parentOrderId: order.id,
-      areaNameAr,
+      areaName,
       // What the company actually hands the stores: the goods minus the app's commission, summed
       // over the order's stops. Not what the customer pays, which includes the delivery fee and any
       // debt collected at the door.
@@ -364,7 +364,7 @@ export function buildAvailableOrderAnnouncement(order: {
       storesCount: order.stopsCount,
     },
     title: "Otlob In - طلب جديد متاح",
-    body: `طلب جديد في ${areaNameAr} - ${order.stopsCount} محل - ${order.totalDriverPayStoresPiasters / 100} ج.م للمحلات`,
+    body: `طلب جديد في ${areaName} - ${order.stopsCount} محل - ${order.totalDriverPayStoresPiasters / 100} ج.م للمحلات`,
   };
 }
 
@@ -479,7 +479,7 @@ export async function notifyCustomerStoreRemoved(input: {
   );
 }
 
-const CANCEL_REASON_LABELS_AR: Record<string, string> = {
+const CANCEL_REASON_LABELS: Record<string, string> = {
   "Cancelled by customer": "تم الإلغاء بناءً على طلبك",
   "Customer cancelled the last store on the order": "تم إلغاء آخر متجر في الطلب بناءً على طلبك",
   "No store could supply the order": "لم يتمكن أي متجر من توفير أصناف الطلب",
@@ -495,15 +495,15 @@ const CANCEL_REASON_LABELS_AR: Record<string, string> = {
 };
 
 /**
- * Translates known internal English cancellation reasons into clear Arabic text while preserving
+ * Formats known internal cancellation reason keys into user-facing text while preserving
  * any custom reason written by the customer or store as-is.
  */
-export function formatCancelReasonAr(reason: string | null | undefined): string {
+export function formatCancelReason(reason: string | null | undefined): string {
   const trimmed = reason?.trim();
   if (!trimmed) {
     return "لم يتم تحديد سبب";
   }
-  const exact = CANCEL_REASON_LABELS_AR[trimmed];
+  const exact = CANCEL_REASON_LABELS[trimmed];
   if (exact) {
     return exact;
   }
@@ -522,26 +522,26 @@ export interface CustomerOrderCancelledNotice {
 }
 
 /**
- * Builds the socket/FCM payload and Arabic notification text for a cancelled order.
+ * Builds the socket/FCM payload and notification text for a cancelled order.
  */
 export function buildCustomerOrderCancelledAnnouncement(input: CustomerOrderCancelledNotice) {
-  const reasonAr = formatCancelReasonAr(input.cancelReason);
+  const reason = formatCancelReason(input.cancelReason);
   return {
     payload: {
       parentOrderId: input.parentOrderId,
       orderNumber: input.orderNumber,
       status: input.status,
       displayStatus: "cancelled",
-      reason: reasonAr,
+      reason,
     },
     title: "Otlob In - تم إلغاء الطلب",
-    body: `تم إلغاء طلبك ${input.orderNumber} (الحالة: ملغي). السبب: ${reasonAr}`,
+    body: `تم إلغاء طلبك ${input.orderNumber} (الحالة: ملغي). السبب: ${reason}`,
   };
 }
 
 /**
  * Sends an instant cancellation notification (Socket.io + high-priority FCM push + persisted
- * notifications row) to the customer with the order's status and Arabic reason.
+ * notifications row) to the customer with the order's status and reason.
  */
 export async function notifyCustomerOrderCancelled(
   input: CustomerOrderCancelledNotice,
@@ -638,7 +638,7 @@ export async function announceStopRejection(rejection: StopRejectionAnnouncement
 
 export interface MasterProductDraftNotice {
   masterProductId: number;
-  nameAr: string;
+  name: string;
   barcode: string | null;
   storeId: number;
   storeName: string;
@@ -655,23 +655,22 @@ export async function notifyAdminsMasterProductDraft(
     "admin:master_product_draft",
     {
       masterProductId: input.masterProductId,
-      nameAr: input.nameAr,
+      name: input.name,
       barcode: input.barcode,
       storeId: input.storeId,
       storeName: input.storeName,
     },
     {
       title: "Otlob In - مسودة جديدة في الكتالوج",
-      body: `${input.storeName} أرسل مسودة: ${input.nameAr}${
+      body: `${input.storeName} أرسل مسودة: ${input.name}${
         input.barcode ? ` (${input.barcode})` : ""
       }`,
     },
   );
 }
 
-const MASTER_FIELD_LABELS_AR: Record<string, string> = {
-  nameAr: "الاسم",
-  nameEn: "الاسم الإنجليزي",
+const MASTER_FIELD_LABELS: Record<string, string> = {
+  name: "الاسم",
   brand: "الماركة",
   description: "الوصف",
   unitType: "الوحدة",
@@ -680,13 +679,13 @@ const MASTER_FIELD_LABELS_AR: Record<string, string> = {
   categoryId: "التصنيف",
 };
 
-function masterFieldLabelsAr(fields: string[]): string {
-  return fields.map((field) => MASTER_FIELD_LABELS_AR[field] ?? field).join("، ");
+function masterFieldLabels(fields: string[]): string {
+  return fields.map((field) => MASTER_FIELD_LABELS[field] ?? field).join("، ");
 }
 
 export interface MasterProductApprovedNotice {
   masterProductId: number;
-  nameAr: string;
+  name: string;
   storeId: number;
   changes: Array<{ field: string; from: string | null; to: string | null }>;
 }
@@ -701,15 +700,15 @@ export async function notifyStoreMasterProductApproved(
   const changedFields = input.changes.map((change) => change.field);
   const body =
     changedFields.length === 0
-      ? `تم اعتماد صنفك ${input.nameAr} في الكتالوج.`
-      : `تم اعتماد صنفك ${input.nameAr} في الكتالوج بعد تعديل: ${masterFieldLabelsAr(changedFields)}.`;
+      ? `تم اعتماد صنفك ${input.name} في الكتالوج.`
+      : `تم اعتماد صنفك ${input.name} في الكتالوج بعد تعديل: ${masterFieldLabels(changedFields)}.`;
 
   await emitAndPushToStore(
     input.storeId,
     "store:master_product_approved",
     {
       masterProductId: input.masterProductId,
-      nameAr: input.nameAr,
+      name: input.name,
       changes: input.changes,
     },
     { title: "Otlob In - تم اعتماد صنفك", body },
@@ -718,7 +717,7 @@ export async function notifyStoreMasterProductApproved(
 
 export interface MasterProductRejectedNotice {
   masterProductId: number;
-  nameAr: string;
+  name: string;
   storeId: number;
   reason: string;
 }
@@ -735,12 +734,12 @@ export async function notifyStoreMasterProductRejected(
     "store:master_product_rejected",
     {
       masterProductId: input.masterProductId,
-      nameAr: input.nameAr,
+      name: input.name,
       reason: input.reason,
     },
     {
       title: "Otlob In - لم يتم اعتماد صنفك",
-      body: `لم يتم اعتماد مسودة ${input.nameAr}. السبب: ${input.reason}`,
+      body: `لم يتم اعتماد مسودة ${input.name}. السبب: ${input.reason}`,
     },
   );
 }

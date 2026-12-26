@@ -5,14 +5,15 @@ import {
   latSchema,
   lngSchema,
   passwordSchema,
+  positiveIntIdSchema,
 } from "../../utils/validation.ts";
 
 export const parentOrderIdParam = z.object({
-  parentOrderId: z.coerce.number().int().positive(),
+  parentOrderId: positiveIntIdSchema,
 });
 
 export const driverStopIdParam = z.object({
-  stopId: z.coerce.number().int().positive(),
+  stopId: positiveIntIdSchema,
 });
 
 export const driverLocationBody = z.object({

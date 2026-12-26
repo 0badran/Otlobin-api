@@ -2,10 +2,13 @@ import { z } from "zod";
 import { PARENT_ORDER_STATUSES, VEHICLE_TYPES } from "../../config/constants.ts";
 import {
   cairoDateSchema,
-  egyptGovernorateSchema,
   egyptPhoneSchema,
   idParamSchema,
+  latSchema,
+  lngSchema,
+  numericInput,
   passwordSchema,
+  positiveIntIdSchema,
 } from "../../utils/validation.ts";
 
 export const companyIdParam = idParamSchema();
@@ -20,15 +23,13 @@ export const companyIdParam = idParamSchema();
  */
 export const updateCompanyAddressBody = z
   .object({
-    governorate: egyptGovernorateSchema.nullable().optional(),
     city: z.string().trim().min(2).max(120).nullable().optional(),
     addressText: z.string().trim().min(2).max(255).nullable().optional(),
-    lat: z.coerce.number().min(-90).max(90).nullable().optional(),
-    lng: z.coerce.number().min(-180).max(180).nullable().optional(),
+    lat: latSchema.nullable().optional(),
+    lng: lngSchema.nullable().optional(),
   })
   .refine(
     (data) =>
-      data.governorate !== undefined ||
       data.city !== undefined ||
       data.addressText !== undefined ||
       data.lat !== undefined ||
@@ -71,12 +72,12 @@ export const companyPasswordBody = z.object({
 });
 
 export const assignDriverBody = z.object({
-  driverId: z.coerce.number().int().positive(),
+  driverId: positiveIntIdSchema,
 });
 
 const pageSchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  offset: z.coerce.number().int().min(0).default(0),
+  limit: numericInput(z.coerce.number().int().min(1).max(100)).default(20),
+  offset: numericInput(z.coerce.number().int().min(0)).default(0),
 });
 
 export const availableOrdersQuerySchema = pageSchema;
@@ -95,7 +96,7 @@ export const companyOrdersQuerySchema = pageSchema
       ])
       .optional(),
     /** Narrows the list to one driver's orders, for the driver page. */
-    driverId: z.coerce.number().int().positive().optional(),
+    driverId: positiveIntIdSchema.optional(),
     from: cairoDateSchema.optional(),
     to: cairoDateSchema.optional(),
   })
@@ -117,9 +118,9 @@ export const companyStatsQuerySchema = z
 /**
  * Admin creates the company account. Phone is mandatory; the password may be left out, in which
  * case the account starts on its phone number exactly like a driver account, and
- * `hasDefaultPassword` comes back true. The address block is optional: governorate, city and the
- * free-text address are what the form shows after a "use my current location" lookup, and lat/lng
- * are the pin itself, sent together or not at all.
+ * `hasDefaultPassword` comes back true. The address block is optional: city and the free-text
+ * address are what the form shows after a "use my current location" lookup, and lat/lng are the
+ * pin itself, sent together or not at all.
  */
 export const createShippingCompanyBody = z
   .object({
@@ -127,11 +128,10 @@ export const createShippingCompanyBody = z
     companyName: z.string().trim().min(2).max(160),
     phone: egyptPhoneSchema,
     password: passwordSchema.optional(),
-    governorate: egyptGovernorateSchema.optional(),
     city: z.string().trim().min(2).max(120).optional(),
     addressText: z.string().trim().min(2).max(255).optional(),
-    lat: z.coerce.number().min(-90).max(90).optional(),
-    lng: z.coerce.number().min(-180).max(180).optional(),
+    lat: latSchema.optional(),
+    lng: lngSchema.optional(),
   })
   .refine((data) => (data.lat === undefined) === (data.lng === undefined), {
     message: "lat and lng must be sent together",
@@ -149,7 +149,7 @@ export const submitCommissionClaimBody = z.object({
 
 export const commissionClaimListQuerySchema = z.object({
   status: z.enum(["pending", "accepted", "rejected"]).optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
+  limit: numericInput(z.coerce.number().int().min(1).max(50)).default(20),
 });
 
 /**

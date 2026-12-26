@@ -108,9 +108,9 @@ export interface CartPreviewResult {
   subtotalPiasters: number;
   deliveryFeeBreakdown: {
     areaId: number | null;
-    areaNameAr: string | null;
+    areaName: string | null;
     zoneId: number | null;
-    zoneNameAr: string | null;
+    zoneName: string | null;
     baseDeliveryFeePiasters: number;
     extraStopsFeePiasters: number;
     totalDeliveryFeePiasters: number;
@@ -314,9 +314,9 @@ export async function buildCartPreview(
         );
         deliveryFeeBreakdown = {
           areaId: areaRow.area.id,
-          areaNameAr: areaRow.area.nameAr,
+          areaName: areaRow.area.name,
           zoneId: areaRow.zone.id,
-          zoneNameAr: areaRow.zone.nameAr,
+          zoneName: areaRow.zone.name,
           ...fees,
         };
       }

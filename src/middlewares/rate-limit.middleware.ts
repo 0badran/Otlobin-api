@@ -32,3 +32,15 @@ export const stopOtpVerifyLimiter = createRateLimiter(
   20,
   "عدد محاولات التحقق كبير جداً، يرجى المحاولة لاحقاً.",
 );
+
+export const geoCheckLimiter = createRateLimiter(
+  60 * 1000,
+  120,
+  "تم إرسال عدد كبير من طلبات فحص الموقع، يرجى المحاولة بعد قليل.",
+);
+
+export const geoReverseLimiter = createRateLimiter(
+  60 * 1000,
+  60,
+  "تم إرسال عدد كبير من طلبات تحديد العنوان، يرجى المحاولة بعد قليل.",
+);
